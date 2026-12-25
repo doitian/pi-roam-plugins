@@ -5,6 +5,7 @@ Source of truth for Pi Roam plugins. Each folder under `plugins/` is a Pi Roam p
 ## Plugins
 
 - `plugins/pi-ai-usage` — AI usage (`ian.ai-usage`)
+- `plugins/pi-dotjam` — shared pixel board for a Ulanzi TC002 (`ian.dotjam`); [device setup](plugins/pi-dotjam/README.md)
 - `plugins/pi-hc-inbox` — HC Inbox (`ian.hc-inbox`)
 - `plugins/pi-roam-ui-tweaks` — Pi Roam UI tweaks (`pi-roam-ui-tweaks`)
 
@@ -14,6 +15,7 @@ Install each plugin folder as a Pi plugin source, using its absolute path:
 
 ```ts
 await tools.pi__control__plugins__install({ source: "/absolute/path/to/pi-roam-plugins/plugins/pi-ai-usage" });
+await tools.pi__control__plugins__install({ source: "/absolute/path/to/pi-roam-plugins/plugins/pi-dotjam" });
 await tools.pi__control__plugins__install({ source: "/absolute/path/to/pi-roam-plugins/plugins/pi-hc-inbox" });
 await tools.pi__control__plugins__install({ source: "/absolute/path/to/pi-roam-plugins/plugins/pi-roam-ui-tweaks" });
 ```
