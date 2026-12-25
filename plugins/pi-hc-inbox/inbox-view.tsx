@@ -1,0 +1,915 @@
+// The HC Inbox view: pending/triage/done messages on the left, the selected message on the right, live from the local
+// hc-inbox server through the kind's methods. Questions, replies, forwards, Linear tracking and reviews (Markdown with
+// Mermaid diagrams and text annotations, folders, and git diffs) all act through the server and refresh immediately.
+
+import type { Context } from "@earendil-works/pi-roam/v1";
+import { useAction } from "@earendil-works/pi-roam/v1/web";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { InboxMarkdown } from "./markdown.tsx";
+import { QuestionsSection } from "./questions-section.tsx";
+import { ReviewPanel } from "./review-panel.tsx";
+import type { Address, Answer, HistoryEntry, LinearIssue, Message, Snapshot } from "./types.ts";
+import { c, type InboxHeld } from "./web-shared.ts";
+
+type Tab = "pending" | "triage" | "done";
+type Menu = "forward" | "linear" | undefined;
+
+type ReplyShape = {
+	in_reply_to?: string;
+	from?: Address | null;
+	resolution?: string | null;
+	answers?: Answer[] | null;
+	text?: string | null;
+	linear?: LinearIssue | null;
+};
+
+function addressText(address: Address | null | undefined): string {
+	if (address == null) return "unknown";
+	if (address.kind === "user") return address.name != null && address.name !== "" ? address.name : "you";
+	const base = `${address.kind}:${address.address ?? ""}`;
+	return address.name != null && address.name !== "" ? `${base} · ${address.name}` : base;
+}
+
+function safeHref(url: string | null | undefined): string | undefined {
+	if (url == null) return undefined;
+	try {
+		const parsed = new URL(url);
+		return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function firstLine(title: string): string {
+	const lines = title
+		.split(/[\n\r]/)
+		.map((line) => line.trim())
+		.filter((line) => line !== "");
+	if (lines.length === 0) return title;
+	return lines.length > 1 ? `${lines[0]} …` : lines[0]!;
+}
+
+function relativeTime(iso: string): string {
+	const time = Date.parse(iso);
+	if (Number.isNaN(time)) return iso;
+	const diff = Date.now() - time;
+	if (diff < 0) return "just now";
+	if (diff < 60_000) return "just now";
+	if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+	if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+	if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d ago`;
+	return new Date(time).toLocaleDateString();
+}
+
+function fullTime(iso: string): string {
+	const time = Date.parse(iso);
+	return Number.isNaN(time) ? iso : new Date(time).toLocaleString();
+}
+
+function prettyJson(value: unknown): string {
+	let parsed = value;
+	if (typeof parsed === "string") {
+		const trimmed = parsed.trim();
+		if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+			try {
+				parsed = JSON.parse(trimmed);
+			} catch {
+				parsed = value;
+			}
+		}
+	}
+	try {
+		const pretty = JSON.stringify(parsed, null, 2);
+		if (pretty === undefined) return String(parsed);
+		const compact = JSON.stringify(parsed);
+		if (compact !== undefined && pretty.length > compact.length * 8) return compact;
+		return pretty;
+	} catch {
+		return String(value);
+	}
+}
+
+function isMessage(value: unknown): value is Message {
+	return (
+		value !== null &&
+		typeof value === "object" &&
+		typeof (value as Message).id === "string" &&
+		typeof (value as Message).version === "number"
+	);
+}
+
+function openQuestionCount(message: Message): number {
+	return message.questions.filter((question) => !message.answers.some((answer) => answer.question === question.id))
+		.length;
+}
+
+function answerSummary(answer: Answer): string {
+	const chosen = answer.other != null && answer.other !== "" ? answer.other : answer.selected.join(", ");
+	return answer.note != null && answer.note !== "" ? `${chosen} — ${answer.note}` : chosen || "(no answer)";
+}
+
+function historyText(entry: HistoryEntry): string {
+	const event = entry.event;
+	if (event === "created") return "Created";
+	if (event === "updated") {
+		const ops = Array.isArray(entry.ops) ? (entry.ops as Record<string, unknown>[]) : [];
+		const names = ops
+			.map((op) => (op !== null && typeof op === "object" ? Object.keys(op)[0] : undefined))
+			.filter(Boolean);
+		return names.length > 0 ? `Updated: ${names.join(", ")}` : "Updated";
+	}
+	if (event === "forwarded") {
+		const to = entry.to as Address | undefined;
+		const rule = typeof entry.rule === "string" && entry.rule !== "" ? ` (${entry.rule})` : "";
+		return `Forwarded to ${addressText(to)}${rule}`;
+	}
+	if (event === "answered") {
+		const answers = Array.isArray(entry.answers) ? (entry.answers as Answer[]) : [];
+		const parts = answers.map((answer) => `${answer.question}: ${answerSummary(answer)}`);
+		const done = entry.done === true;
+		const dismissed = entry.dismissed === true;
+		const suffix = done ? (dismissed ? " — dismissed" : " — done") : "";
+		return `Answered${parts.length > 0 ? `: ${parts.join("; ")}` : ""}${suffix}`;
+	}
+	if (event === "replied") {
+		const reply = entry.reply as ReplyShape | undefined;
+		const text = reply?.text?.trim();
+		const answers = reply?.answers ?? [];
+		const body =
+			text !== undefined && text !== ""
+				? text.length > 140
+					? `${text.slice(0, 139)}…`
+					: text
+				: answers.length > 0
+					? answers.map(answerSummary).join("; ")
+					: "";
+		const resolution = reply?.resolution != null ? ` (${reply.resolution})` : "";
+		const from = reply?.from != null ? ` from ${addressText(reply.from)}` : "";
+		return `Replied${from}${resolution}${body !== "" ? `: ${body}` : ""}`;
+	}
+	if (event === "linear") {
+		const issue = entry.issue as LinearIssue | undefined;
+		const linked = issue?.linked === false ? " (unlinked)" : "";
+		return `Linear ${issue?.identifier ?? ""}${linked}`;
+	}
+	if (event === "delivered") {
+		const ok = entry.ok === true;
+		const to = addressText(entry.to as Address | undefined);
+		const what = entry.reply === true ? "reply " : "message ";
+		const error = !ok && typeof entry.error === "string" ? ` failed: ${entry.error}` : "";
+		const attempt = typeof entry.attempt === "number" && entry.attempt > 1 ? ` (attempt ${entry.attempt})` : "";
+		return `Delivered ${what}to ${to}${ok ? "" : error}${attempt}`;
+	}
+	return String(event);
+}
+
+/** Matches the desktop breakpoint (760px): on a phone the list and the message are separate screens. */
+function useWide(): boolean {
+	const [wide, setWide] = useState<boolean>(
+		() => typeof window !== "undefined" && window.matchMedia("(min-width: 760px)").matches,
+	);
+	useEffect(() => {
+		const query = window.matchMedia("(min-width: 760px)");
+		const update = () => setWide(query.matches);
+		update();
+		query.addEventListener("change", update);
+		return () => query.removeEventListener("change", update);
+	}, []);
+	return wide;
+}
+
+export function InboxScreen({ held }: { readonly held: InboxHeld }) {
+	const read = held.can.read;
+	const write = held.can.write;
+	const wide = useWide();
+	const listAction = useAction(held);
+	const detailAction = useAction(held);
+	const mutate = useAction(held);
+
+	const [snap, setSnap] = useState<Snapshot | undefined>();
+	const [snapError, setSnapError] = useState<string | undefined>();
+	const [tab, setTab] = useState<Tab>("pending");
+	const [search, setSearch] = useState("");
+	const [selectedId, setSelectedId] = useState<string | undefined>();
+	const selectedRef = useRef<string | undefined>(undefined);
+	const mainRef = useRef<HTMLElement | null>(null);
+	const [detail, setDetail] = useState<Message | undefined>();
+	const [detailError, setDetailError] = useState<string | undefined>();
+	const [notice, setNotice] = useState<string | undefined>();
+	const [menu, setMenu] = useState<Menu>(undefined);
+	const [forwardTo, setForwardTo] = useState("");
+	const [forwardNote, setForwardNote] = useState("");
+	const [linearProject, setLinearProject] = useState("");
+	const [replyText, setReplyText] = useState("");
+
+	useEffect(() => {
+		selectedRef.current = selectedId;
+		mainRef.current?.scrollTo(0, 0);
+	}, [selectedId]);
+
+	const pollList = useEffectEvent(async () => {
+		if (read === undefined) return;
+		const result = await listAction.overlap((ctx) => read.snapshot({}, ctx));
+		if (result.kind === "done") {
+			const next = result.value as Snapshot;
+			if (next !== null && typeof next === "object" && next.ok === true) {
+				setSnap(next);
+				setSnapError(undefined);
+			} else if (next !== null && typeof next === "object" && next.ok === false) {
+				setSnapError(next.error);
+			} else {
+				setSnapError("hc-inbox sent an unreadable snapshot");
+			}
+		} else if (result.kind === "failed") {
+			setSnapError(result.error);
+		}
+	});
+
+	const pollDetail = useEffectEvent(async () => {
+		const id = selectedRef.current;
+		if (read === undefined || id === undefined) return;
+		const result = await detailAction.overlap((ctx) => read.message({ id }, ctx));
+		if (result.kind === "done") {
+			if (selectedRef.current === id) {
+				setDetail(result.value as Message);
+				setDetailError(undefined);
+			}
+		} else if (result.kind === "failed") {
+			if (selectedRef.current === id) setDetailError(result.error);
+		}
+	});
+
+	useEffect(() => {
+		void pollList();
+		const timer = setInterval(() => void pollList(), 1800);
+		return () => clearInterval(timer);
+	}, []);
+
+	useEffect(() => {
+		setDetail(undefined);
+		setDetailError(undefined);
+		if (selectedId === undefined) return;
+		void pollDetail();
+		const timer = setInterval(() => void pollDetail(), 2000);
+		return () => clearInterval(timer);
+	}, [selectedId]);
+
+	useEffect(() => {
+		if (selectedId === undefined) return;
+		setReplyText("");
+		setMenu(undefined);
+		setForwardTo("");
+		setForwardNote("");
+		setLinearProject("");
+	}, [selectedId]);
+
+	useEffect(() => {
+		if (notice === undefined) return;
+		const timer = setTimeout(() => setNotice(undefined), 6000);
+		return () => clearTimeout(timer);
+	}, [notice]);
+
+	const active = useMemo(() => {
+		if (snap === undefined || !snap.ok) return [] as Message[];
+		const list = snap[tab];
+		const query = search.trim().toLowerCase();
+		if (query === "") return list;
+		return list.filter((message) => {
+			const haystack = [
+				message.title,
+				message.body,
+				message.id,
+				message.source,
+				...(message.labels ?? []),
+				message.sender != null
+					? `${message.sender.kind}:${message.sender.address ?? ""} ${message.sender.name ?? ""}`
+					: "",
+				...message.questions.map((question) => question.prompt),
+			]
+				.join("\n")
+				.toLowerCase();
+			return haystack.includes(query);
+		});
+	}, [snap, tab, search]);
+
+	useEffect(() => {
+		// On a phone, leaving a message goes back to the list; only the desktop starts on the first message.
+		if (wide && selectedId === undefined && active.length > 0) setSelectedId(active[0]!.id);
+	}, [active, selectedId, wide]);
+
+	const refreshList = useEffectEvent(() => {
+		void pollList();
+	});
+	const refreshDetail = useEffectEvent(() => {
+		void pollDetail();
+	});
+
+	/** Moves a finished message out of the pending/triage lists right away, so auto-selection cannot pick it again. */
+	const applyDone = (message: Message) => {
+		setSnap((before) => {
+			if (before === undefined || !before.ok) return before;
+			const inPending = before.pending.some((entry) => entry.id === message.id);
+			const inTriage = before.triage.some((entry) => entry.id === message.id);
+			const inDone = before.done.some((entry) => entry.id === message.id);
+			if (!inPending && !inTriage && !inDone) return before;
+			const counts = { ...before.health.counts };
+			if (inPending) counts.pending = Math.max(0, counts.pending - 1);
+			if (inTriage) counts.triage = Math.max(0, counts.triage - 1);
+			if (!inDone) counts.done += 1;
+			return {
+				...before,
+				health: { ...before.health, counts },
+				pending: inPending ? before.pending.filter((entry) => entry.id !== message.id) : before.pending,
+				triage: inTriage ? before.triage.filter((entry) => entry.id !== message.id) : before.triage,
+				done: inDone
+					? before.done.map((entry) => (entry.id === message.id ? message : entry))
+					: [message, ...before.done],
+			};
+		});
+	};
+
+	/** Selects the next message in the visible list after one is finished (or returns to the list when none is left). */
+	const advanceFrom = (finished: Message) => {
+		const index = active.findIndex((entry) => entry.id === finished.id);
+		if (index < 0) {
+			const first = active.find((entry) => entry.id !== finished.id);
+			setSelectedId(first?.id);
+			return;
+		}
+		const next =
+			active.slice(index + 1).find((entry) => entry.id !== finished.id) ??
+			active
+				.slice(0, index)
+				.reverse()
+				.find((entry) => entry.id !== finished.id);
+		setSelectedId(next?.id);
+	};
+
+	const changed = (message: Message | undefined, text: string | undefined) => {
+		let advanced = false;
+		if (message !== undefined) {
+			if (message.status === "done" && tab !== "done") {
+				applyDone(message);
+				advanceFrom(message);
+				advanced = true;
+			} else if (selectedRef.current === message.id) {
+				setDetail(message);
+			}
+		}
+		if (text !== undefined) setNotice(text);
+		refreshList();
+		if (!advanced) refreshDetail();
+	};
+
+	const act = async (label: string, call: (ctx: Context) => Promise<unknown>, options: { advance?: boolean } = {}) => {
+		setNotice(undefined);
+		const result = await mutate.run(call);
+		if (result.kind === "done") {
+			const value = result.value;
+			let advanced = false;
+			if (isMessage(value)) {
+				if (options.advance === true && value.status === "done" && tab !== "done") {
+					applyDone(value);
+					advanceFrom(value);
+					advanced = true;
+				} else if (selectedRef.current === value.id) {
+					setDetail(value);
+				}
+			}
+			setNotice(label);
+			refreshList();
+			if (!advanced) refreshDetail();
+			return value;
+		}
+		return undefined;
+	};
+
+	const chooseTab = (next: Tab) => {
+		setTab(next);
+		setSearch("");
+		if (!wide) {
+			setSelectedId(undefined);
+			return;
+		}
+		if (snap === undefined || !snap.ok) return;
+		const list = snap[next];
+		if (selectedId === undefined || !list.some((message) => message.id === selectedId)) {
+			setSelectedId(list[0]?.id);
+		}
+	};
+
+	const doDone = () => {
+		if (detail === undefined || write === undefined) return;
+		const open = openQuestionCount(detail);
+		if (open > 0 && !window.confirm("This message has unanswered questions. Mark it done anyway?")) return;
+		void act("Marked done", (ctx) => write.done({ id: detail.id, if_version: detail.version }, ctx), {
+			advance: true,
+		});
+	};
+
+	const doDismiss = () => {
+		if (detail === undefined || write === undefined) return;
+		if (!window.confirm("Dismiss this message? Whoever is waiting on it will be told you dismissed it.")) {
+			return;
+		}
+		void act("Dismissed", (ctx) => write.dismiss({ id: detail.id, if_version: detail.version }, ctx), {
+			advance: true,
+		});
+	};
+
+	const doForward = async () => {
+		if (detail === undefined || write === undefined || forwardTo.trim() === "") return;
+		const value = await act(`Forwarded to ${forwardTo.trim()}`, (ctx) =>
+			write.forward(
+				{
+					id: detail.id,
+					if_version: detail.version,
+					to: forwardTo.trim(),
+					...(forwardNote.trim() !== "" ? { note: forwardNote } : {}),
+				},
+				ctx,
+			),
+		);
+		if (value !== undefined) {
+			setMenu(undefined);
+			setForwardTo("");
+			setForwardNote("");
+		}
+	};
+
+	const doTrackLinear = async () => {
+		if (detail === undefined || write === undefined) return;
+		const value = await act("Tracked in Linear", (ctx) =>
+			write.trackLinear({ id: detail.id, if_version: detail.version, project: linearProject }, ctx),
+		);
+		if (value !== undefined) setMenu(undefined);
+	};
+
+	const doUnlinkLinear = async () => {
+		if (detail === undefined || write === undefined) return;
+		if (!window.confirm(`Unlink ${detail.linear?.identifier ?? "this issue"} from Linear?`)) return;
+		const value = await act("Unlinked from Linear", (ctx) =>
+			write.unlinkLinear({ id: detail.id, if_version: detail.version }, ctx),
+		);
+		if (value !== undefined) setMenu(undefined);
+	};
+
+	const doReply = async () => {
+		if (detail === undefined || write === undefined || replyText.trim() === "") return;
+		const value = await act("Reply sent", (ctx) =>
+			write.reply({ id: detail.id, text: replyText, if_version: detail.version, finish: false }, ctx),
+		);
+		if (value !== undefined) setReplyText("");
+	};
+
+	const copyId = () => {
+		if (detail === undefined) return;
+		void navigator.clipboard
+			?.writeText(detail.id)
+			.then(() => setNotice("Copied message id"))
+			.catch(() => undefined);
+	};
+
+	if (read === undefined) {
+		return <div className={c("hci-root")}>This inbox is not available to you.</div>;
+	}
+
+	const health = snap?.ok ? snap.health : undefined;
+	const suggestions = snap?.ok ? snap.suggestions : [];
+	const detailUrl = safeHref(detail?.url);
+	const linearUrl = safeHref(detail?.linear?.url);
+	const linearProjects = health?.linear_projects ?? [];
+	const linearEnabled = health?.linear === true;
+	const tabCount = (name: Tab): number | undefined =>
+		health === undefined
+			? undefined
+			: name === "pending"
+				? health.counts.pending
+				: name === "triage"
+					? health.counts.triage
+					: health.counts.done;
+	const replies = (detail?.history ?? []).filter((entry) => entry.event === "replied");
+
+	return (
+		<div className={c("hci-root", selectedId !== undefined && "hci-root-detail")}>
+			<aside className={c("hci-side")}>
+				<div className={c("hci-side-head")}>
+					<div>
+						<div className={c("hci-brand")}>HC Inbox</div>
+						<div className={c("hci-sub")}>
+							{snapError !== undefined ? (
+								<span className={c("hci-status hci-status-bad")}>offline</span>
+							) : (
+								<span className={c("hci-status hci-status-ok")}>live</span>
+							)}
+							{health !== undefined && <span> · v{health.version}</span>}
+						</div>
+					</div>
+					<button
+						type="button"
+						className={c("hci-btn hci-btn-small")}
+						onClick={() => {
+							void refreshList();
+							void refreshDetail();
+						}}
+					>
+						Refresh
+					</button>
+				</div>
+				<div className={c("hci-tabs")} role="tablist">
+					{(["pending", "triage", "done"] as Tab[]).map((name) => (
+						<button
+							type="button"
+							role="tab"
+							aria-selected={tab === name}
+							key={name}
+							className={c("hci-tab", tab === name && "hci-tab-on")}
+							onClick={() => chooseTab(name)}
+						>
+							<span>{name === "pending" ? "Pending" : name === "triage" ? "Triage" : "Done"}</span>
+							{tabCount(name) !== undefined && <span className={c("hci-tab-count")}>{tabCount(name)}</span>}
+						</button>
+					))}
+				</div>
+				<div className={c("hci-search-wrap")}>
+					<input
+						className={c("hci-input")}
+						value={search}
+						onChange={(event) => setSearch(event.target.value)}
+						placeholder="Search title, sender, labels…"
+						aria-label="Search inbox"
+					/>
+				</div>
+				<div className={c("hci-list")}>
+					{snapError !== undefined && <div className={c("hci-error hci-list-error")}>{snapError}</div>}
+					{active.length === 0 ? (
+						<div className={c("hci-empty")}>
+							{tab === "pending"
+								? "Inbox zero — nothing pending."
+								: tab === "triage"
+									? "Nothing in triage."
+									: "Nothing done yet."}
+						</div>
+					) : (
+						active.map((message) => {
+							const open = openQuestionCount(message);
+							return (
+								<button
+									type="button"
+									key={message.id}
+									className={c("hci-row", selectedId === message.id && "hci-row-on")}
+									onClick={() => setSelectedId(message.id)}
+								>
+									<div className={c("hci-row-title")}>{firstLine(message.title)}</div>
+									<div className={c("hci-row-meta")}>
+										<span>{addressText(message.sender)}</span>
+										<span title={fullTime(message.updated)}>{relativeTime(message.updated)}</span>
+									</div>
+									<div className={c("hci-row-badges")}>
+										{open > 0 && (
+											<span className={c("hci-badge hci-badge-warn")}>
+												{open} question{open === 1 ? "" : "s"}
+											</span>
+										)}
+										{message.review != null && <span className={c("hci-badge")}>review</span>}
+										{message.linear?.linked === true && (
+											<span className={c("hci-badge")}>{message.linear.identifier}</span>
+										)}
+										{message.status === "done" && message.resolution != null && (
+											<span className={c("hci-badge")}>{message.resolution}</span>
+										)}
+										{(message.labels ?? []).slice(0, 2).map((label) => (
+											<span className={c("hci-badge hci-badge-quiet")} key={label}>
+												{label}
+											</span>
+										))}
+									</div>
+								</button>
+							);
+						})
+					)}
+				</div>
+			</aside>
+			<main className={c("hci-main")} ref={mainRef}>
+				{selectedId !== undefined && (
+					<div className={c("hci-mobile-bar")}>
+						<button type="button" className={c("hci-back-btn")} onClick={() => setSelectedId(undefined)}>
+							← Inbox
+						</button>
+						<span className={c("hci-mobile-bar-title")}>Message</span>
+					</div>
+				)}
+				{selectedId === undefined ? (
+					<div className={c("hci-empty hci-main-empty")}>Select a message to read it.</div>
+				) : detail === undefined ? (
+					<div className={c("hci-empty hci-main-empty")}>
+						{detailError !== undefined ? <span className={c("hci-error")}>{detailError}</span> : "Loading…"}
+					</div>
+				) : (
+					<>
+						<div className={c("hci-detail-head")}>
+							<div className={c("hci-title-row")}>
+								<h2 className={c("hci-title")}>{detail.title}</h2>
+								<span className={c("hci-badge hci-status-badge", `hci-status-${detail.status}`)}>
+									{detail.status}
+									{detail.resolution != null ? ` · ${detail.resolution}` : ""}
+								</span>
+							</div>
+							<div className={c("hci-meta")}>
+								<span>from {addressText(detail.sender)}</span>
+								{detail.subscribers.length > 0 && (
+									<span>to {detail.subscribers.map((address) => addressText(address)).join(", ")}</span>
+								)}
+								<span title={fullTime(detail.updated)}>{relativeTime(detail.updated)}</span>
+								<span>{detail.source}</span>
+								{detailUrl !== undefined && (
+									<a className={c("hci-link")} href={detailUrl} target="_blank" rel="noreferrer">
+										open link ↗
+									</a>
+								)}
+								{detail.linear != null && linearUrl !== undefined && (
+									<a className={c("hci-link")} href={linearUrl} target="_blank" rel="noreferrer">
+										{detail.linear.identifier}
+										{detail.linear.linked ? "" : " (unlinked)"} ↗
+									</a>
+								)}
+							</div>
+							{detail.labels.length > 0 && (
+								<div className={c("hci-chips")}>
+									{detail.labels.map((label) => (
+										<span className={c("hci-chip")} key={label}>
+											{label}
+										</span>
+									))}
+								</div>
+							)}
+							<div className={c("hci-actions")}>
+								{write !== undefined && detail.status !== "done" && (
+									<>
+										<button type="button" className={c("hci-btn")} disabled={mutate.pending} onClick={doDone}>
+											Done
+										</button>
+										<button
+											type="button"
+											className={c("hci-btn hci-btn-danger")}
+											disabled={mutate.pending}
+											onClick={doDismiss}
+										>
+											Dismiss
+										</button>
+									</>
+								)}
+								{write !== undefined && (
+									<button
+										type="button"
+										className={c("hci-btn", menu === "forward" && "hci-btn-on")}
+										onClick={() => setMenu(menu === "forward" ? undefined : "forward")}
+									>
+										Forward
+									</button>
+								)}
+								{write !== undefined && (
+									<button
+										type="button"
+										className={c("hci-btn", menu === "linear" && "hci-btn-on")}
+										onClick={() => setMenu(menu === "linear" ? undefined : "linear")}
+									>
+										{detail.linear?.linked === true ? `Linear · ${detail.linear.identifier}` : "Linear"}
+									</button>
+								)}
+								<button type="button" className={c("hci-btn hci-btn-quiet")} onClick={copyId}>
+									Copy id
+								</button>
+							</div>
+							{menu === "forward" && (
+								<div className={c("hci-panel")}>
+									<div className={c("hci-panel-title")}>Forward to an agent or bot</div>
+									<input
+										className={c("hci-input")}
+										list="hci-addresses"
+										value={forwardTo}
+										onChange={(event) => setForwardTo(event.target.value)}
+										placeholder="bot:triage or hc:t12"
+									/>
+									<datalist id="hci-addresses">
+										{suggestions.map((address) => (
+											<option key={address} value={address} />
+										))}
+									</datalist>
+									<input
+										className={c("hci-input")}
+										value={forwardNote}
+										onChange={(event) => setForwardNote(event.target.value)}
+										placeholder="Optional note (appended to the delivered copy)"
+									/>
+									<div className={c("hci-row-actions")}>
+										<button
+											type="button"
+											className={c("hci-btn hci-btn-primary")}
+											disabled={mutate.pending || forwardTo.trim() === ""}
+											onClick={() => void doForward()}
+										>
+											Forward
+										</button>
+										<button
+											type="button"
+											className={c("hci-btn hci-btn-quiet")}
+											onClick={() => setMenu(undefined)}
+										>
+											Cancel
+										</button>
+									</div>
+								</div>
+							)}
+							{menu === "linear" && (
+								<div className={c("hci-panel")}>
+									{detail.linear?.linked === true ? (
+										<>
+											<div className={c("hci-panel-title")}>
+												Tracked as{" "}
+												{linearUrl !== undefined ? (
+													<a className={c("hci-link")} href={linearUrl} target="_blank" rel="noreferrer">
+														{detail.linear.identifier} ↗
+													</a>
+												) : (
+													<span>{detail.linear.identifier}</span>
+												)}
+											</div>
+											<div className={c("hci-row-actions")}>
+												<button
+													type="button"
+													className={c("hci-btn hci-btn-danger")}
+													disabled={mutate.pending}
+													onClick={() => void doUnlinkLinear()}
+												>
+													Unlink from Linear
+												</button>
+												<button
+													type="button"
+													className={c("hci-btn hci-btn-quiet")}
+													onClick={() => setMenu(undefined)}
+												>
+													Close
+												</button>
+											</div>
+										</>
+									) : !linearEnabled ? (
+										<div className={c("hci-muted")}>Linear integration is not configured on the server.</div>
+									) : (
+										<>
+											<div className={c("hci-panel-title")}>Track in Linear</div>
+											<select
+												className={c("hci-select")}
+												value={linearProjects.includes(linearProject) ? linearProject : ""}
+												onChange={(event) => setLinearProject(event.target.value)}
+												aria-label="Linear project"
+											>
+												<option value="">(No project)</option>
+												{linearProjects.map((project) => (
+													<option key={project} value={project}>
+														{project}
+													</option>
+												))}
+											</select>
+											<input
+												className={c("hci-input")}
+												value={linearProject}
+												onChange={(event) => setLinearProject(event.target.value)}
+												placeholder="Project (optional; type a project not listed)"
+											/>
+											<div className={c("hci-row-actions")}>
+												<button
+													type="button"
+													className={c("hci-btn hci-btn-primary")}
+													disabled={mutate.pending}
+													onClick={() => void doTrackLinear()}
+												>
+													Track in Linear
+												</button>
+												<button
+													type="button"
+													className={c("hci-btn hci-btn-quiet")}
+													onClick={() => setMenu(undefined)}
+												>
+													Cancel
+												</button>
+											</div>
+										</>
+									)}
+								</div>
+							)}
+							{mutate.error !== undefined && <div className={c("hci-error")}>{mutate.error}</div>}
+							{notice !== undefined && <div className={c("hci-notice")}>{notice}</div>}
+						</div>
+						<div className={c("hci-detail-scroll")}>
+							{detailError !== undefined && <div className={c("hci-error")}>{detailError}</div>}
+							{detail.body.trim() !== "" && (
+								<div className={c("hci-md hci-body")}>
+									<InboxMarkdown text={detail.body} />
+								</div>
+							)}
+							{detail.payload !== undefined && detail.payload !== null && (
+								<details className={c("hci-details")}>
+									<summary>Payload</summary>
+									<pre className={c("hci-payload")}>{prettyJson(detail.payload)}</pre>
+								</details>
+							)}
+							{detail.questions.length > 0 && (
+								<QuestionsSection
+									key={`questions:${detail.id}`}
+									message={detail}
+									held={held}
+									onChanged={changed}
+								/>
+							)}
+							{(detail.status !== "done" || detail.review != null) && (
+								<ReviewPanel key={`review:${detail.id}`} message={detail} held={held} onChanged={changed} />
+							)}
+							{replies.length > 0 && (
+								<section className={c("hci-card")}>
+									<div className={c("hci-card-title")}>Thread</div>
+									{replies.map((entry, index) => {
+										const reply = entry.reply as ReplyShape | undefined;
+										if (reply === undefined) return null;
+										return (
+											<div className={c("hci-reply")} key={`${entry.at}-${index}`}>
+												<div className={c("hci-reply-head")}>
+													<span>{addressText(reply.from)}</span>
+													<span className={c("hci-muted")} title={fullTime(entry.at)}>
+														{relativeTime(entry.at)}
+													</span>
+													{reply.resolution != null && (
+														<span className={c("hci-badge")}>{reply.resolution}</span>
+													)}
+												</div>
+												{reply.text != null && reply.text.trim() !== "" && (
+													<div className={c("hci-md")}>
+														<InboxMarkdown text={reply.text} />
+													</div>
+												)}
+												{reply.answers != null && reply.answers.length > 0 && (
+													<ul className={c("hci-answers-summary")}>
+														{reply.answers.map((answer) => (
+															<li key={answer.question}>{answerSummary(answer)}</li>
+														))}
+													</ul>
+												)}
+											</div>
+										);
+									})}
+								</section>
+							)}
+							{write !== undefined && (
+								<section className={c("hci-card")}>
+									<div className={c("hci-card-title")}>Reply</div>
+									<textarea
+										className={c("hci-textarea")}
+										rows={3}
+										value={replyText}
+										onChange={(event) => setReplyText(event.target.value)}
+										placeholder="Write a reply to the sender and subscribers…"
+									/>
+									<div className={c("hci-row-actions")}>
+										<button
+											type="button"
+											className={c("hci-btn hci-btn-primary")}
+											disabled={mutate.pending || replyText.trim() === ""}
+											onClick={() => void doReply()}
+										>
+											{mutate.pending ? "Sending…" : "Send reply"}
+										</button>
+									</div>
+								</section>
+							)}
+							{detail.history != null && detail.history.length > 0 && (
+								<details className={c("hci-details hci-history")}>
+									<summary>History ({detail.history.length})</summary>
+									<div className={c("hci-history-list")}>
+										{detail.history.map((entry, index) => (
+											<div className={c("hci-history-row")} key={`${entry.at}-${entry.version}-${index}`}>
+												<span className={c("hci-history-time")} title={fullTime(entry.at)}>
+													{new Date(entry.at).toLocaleTimeString([], {
+														hour: "2-digit",
+														minute: "2-digit",
+													})}
+												</span>
+												<span className={c("hci-history-text")}>
+													{historyText(entry)}
+													<span className={c("hci-muted")}> · v{entry.version}</span>
+												</span>
+											</div>
+										))}
+									</div>
+								</details>
+							)}
+							<div className={c("hci-detail-foot")}>
+								<span>{detail.id}</span>
+								<span>created {relativeTime(detail.created)}</span>
+							</div>
+						</div>
+					</>
+				)}
+			</main>
+		</div>
+	);
+}
