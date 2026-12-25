@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "ian.hc-inbox",
+	"version": "0.1.0",
+	"title": "HC Inbox",
+	"description": "A rich live web inbox for hc-inbox: questions, replies, forwarding, Linear, and Markdown/diff reviews with Mermaid and annotations."
+}
