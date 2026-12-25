@@ -177,6 +177,27 @@
 	color: var(--semantic-color-text-negative);
 }
 
+.updated {
+	border: none;
+	padding: 0;
+	background: none;
+	color: var(--semantic-color-text-secondary);
+	font: inherit;
+}
+
+.updated:is(:hover, [data-popup-open]) {
+	color: var(--semantic-color-text-primary);
+}
+
+.updated:focus-visible {
+	outline: 2px solid var(--semantic-color-border-information);
+	outline-offset: 2px;
+}
+
+.tip {
+	max-inline-size: min(20rem, 90vw);
+}
+
 .foot {
 	display: flex;
 	align-items: center;

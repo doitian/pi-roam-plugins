@@ -16,6 +16,7 @@ export const messages = aiUsagePlugin.messages({
 		stale: "Last reading",
 		barText: (left: string, time: string) => `${left}, ${time} of the time left`,
 		runsOut: (time: string, early: string) => `Runs out in ${time}, ${early} early`,
+		legendTitle: "How to read the bars",
 		legend: "Time left until the reset. Pace is usage left over time left: below 1× it runs out early.",
 		pace: (pace: string) => `Pace ${pace}`,
 		paceSlow: (pace: string) => `Pace ${pace}: slow down`,

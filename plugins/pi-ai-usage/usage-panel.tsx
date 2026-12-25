@@ -2,7 +2,7 @@
 
 import { IconButton, Link, Meter, Text } from "@earendil-works/elanor-react";
 import { builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
-import { ErrorLine, RefreshIcon, useComponent, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { ErrorLine, Popover, RefreshIcon, useComponent, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { ProviderMark } from "@earendil-works/pi-roam/v1/web/providers";
 import { useEffect, useState } from "react";
 import type { Limit, ProviderUsage, Usage } from "./contract.ts";
@@ -28,7 +28,7 @@ export type UsagePanelProps = {
 };
 
 export function UsagePanel({ usage, pending, error, onRefresh }: UsagePanelProps) {
-	const { t, locale } = useMessages(messages);
+	const { t } = useMessages(messages);
 	const now = useNow();
 	const signedIn = usage?.providers.filter((row) => row.error !== "auth_missing") ?? [];
 	return (
@@ -37,19 +37,9 @@ export function UsagePanel({ usage, pending, error, onRefresh }: UsagePanelProps
 				<ProviderSection key={row.id} now={now} row={row} />
 			))}
 			{usage !== null && signedIn.length === 0 ? <Text className={styles.quiet}>{t("nobody")}</Text> : null}
-			{signedIn.some((row) => row.limits.some((limit) => paceOf(limit, now) !== null)) ? (
-				<div className={styles.legend}>
-					<span className={styles.sample} />
-					<Text className={styles.quiet}>{t("legend")}</Text>
-				</div>
-			) : null}
 			<ErrorLine text={error} />
 			<div className={styles.foot}>
-				<Text className={styles.quiet}>
-					{usage === null
-						? t("loading")
-						: t("updated", new Date(usage.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }))}
-				</Text>
+				{usage === null ? <Text className={styles.quiet}>{t("loading")}</Text> : <Updated at={usage.at} />}
 				<IconButton
 					aria-label={t("refresh")}
 					className={pending ? styles.reading : undefined}
@@ -61,6 +51,29 @@ export function UsagePanel({ usage, pending, error, onRefresh }: UsagePanelProps
 				</IconButton>
 			</div>
 		</div>
+	);
+}
+
+/** When the usage was read; hovering, or a press where there is no hover, tells how to read the bars. */
+function Updated({ at }: { readonly at: number }) {
+	const { t, locale } = useMessages(messages);
+	const time = new Date(at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+	return (
+		<Popover.Root>
+			<Popover.Trigger className={styles.updated} delay={200} openOnHover>
+				{t("updated", time)}
+			</Popover.Trigger>
+			<Popover.Portal>
+				<Popover.Positioner align="start" side="top" sideOffset={4}>
+					<Popover.Popup aria-label={t("legendTitle")} className={styles.tip} initialFocus={false}>
+						<div className={styles.legend} data-ai-usage-legend="">
+							<span className={styles.sample} />
+							<Text>{t("legend")}</Text>
+						</div>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
 	);
 }
 
