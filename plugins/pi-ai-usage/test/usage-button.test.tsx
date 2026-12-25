@@ -90,6 +90,9 @@ it("shows an owner what is left, why a provider failed, and no provider without 
 		"out",
 	);
 	assert.deepEqual(asked, [5 * 60_000], "the opening asks for a reading of the last five minutes");
+	assert.ok(screen.queryByText(/Pace is usage left over time left/) === null, "the tip shows only when asked for");
+	await user.hover(screen.getByRole("button", { name: /^Updated/ }));
+	await screen.findByText(/Pace is usage left over time left/);
 	await user.click(screen.getByRole("button", { name: "Refresh" }));
 	await waitFor(() => assert.deepEqual(asked, [5 * 60_000, 0]));
 	assert.deepEqual(errors, []);

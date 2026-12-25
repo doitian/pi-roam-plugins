@@ -39,6 +39,8 @@ Every 30 minutes while a page of an owner is open, when the panel opens on a rea
 
 ## Reading a bar
 
+Hovering the time it was updated (a tap on a phone) shows this in short.
+
 One bar a limit: the fill is the usage left, the mark across it the time left of the limit's span. Half the usage left is
 plenty on the last of 7 days and too little on the first.
 
