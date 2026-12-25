@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "ian.dotjam",
+	"version": "0.1.0",
+	"title": "DotJam",
+	"description": "Draw together on a 52 × 16 pixel board mirrored to a Ulanzi TC002."
+}

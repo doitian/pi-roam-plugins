@@ -1,0 +1,225 @@
+.page {
+	flex: 1;
+	position: relative;
+	overflow: hidden;
+	min-inline-size: 0;
+	min-block-size: 0;
+	container-type: size;
+	background-color: #fff2d9;
+	background-image: radial-gradient(#eadbc1 1px, transparent 1px);
+	background-size: 19px 19px;
+	color: #232137;
+	font:
+		500 14px / 1.45 system-ui,
+		sans-serif;
+}
+.viewport {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	container-type: size;
+}
+/* Rotate inside the pane, not the browser or Pi's surrounding controls. */
+.viewport[data-rotated="true"] {
+	inset: 0 auto auto 0;
+	width: 100cqh;
+	height: 100cqw;
+	transform-origin: top left;
+	transform: rotate(90deg) translateY(-100%);
+}
+.studio {
+	max-width: 1100px;
+	margin: 0 auto;
+	padding: clamp(12px, 4cqw, 56px);
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+.bar {
+	display: flex;
+	gap: 10px;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+}
+.bar span {
+	font-variant-numeric: tabular-nums;
+}
+.logo {
+	font: 1000 clamp(26px, 6cqw, 55px) / 1 monospace;
+	letter-spacing: -0.08em;
+	text-shadow: 2px 2px #ff874f;
+}
+.logo span {
+	color: #ff603e;
+	text-shadow: 2px 2px #232137;
+}
+.status,
+.control {
+	background: #fffaf0;
+	border-radius: 12px;
+	border: 2px solid #232137;
+	padding: 6px 11px;
+	color: inherit;
+	font:
+		700 13px / 1.4 system-ui,
+		sans-serif;
+}
+.status {
+	background: #ffcf54;
+}
+.status[data-good="true"] {
+	background: #7fefbf;
+}
+.frame {
+	padding: clamp(5px, 1.2cqw, 15px);
+	background: #fffaf0;
+	border-radius: clamp(14px, 3cqw, 32px);
+	border: 3px solid #232137;
+	box-shadow: 3px 5px #232137;
+	margin-bottom: 6px;
+}
+.surface {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	aspect-ratio: 52 / 16;
+	background: #10101b;
+	border: 0;
+	padding: 0;
+	outline: 4px solid #10101b;
+	border-radius: 4px;
+	touch-action: none;
+	cursor: crosshair;
+	user-select: none;
+	-webkit-user-select: none;
+}
+.surface:disabled {
+	cursor: default;
+	opacity: 1;
+	touch-action: auto;
+}
+.surface svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+.palette {
+	display: grid;
+	grid-template-columns: repeat(12, 1fr);
+	gap: clamp(6px, 1cqw, 14px);
+}
+.palette button {
+	box-sizing: border-box;
+	cursor: pointer;
+	border-radius: 25%;
+	border: 2px solid #232137;
+	padding: 0;
+	aspect-ratio: 1;
+	color: white;
+	font-size: 15px;
+	box-shadow: 0 2px #232137;
+}
+.palette button[aria-pressed="true"] {
+	outline: 3px solid #232137;
+	outline-offset: 3px;
+	transform: translateY(-2px);
+}
+.control {
+	cursor: pointer;
+}
+.control:hover {
+	background: #ffad97;
+}
+.studio button:focus-visible {
+	outline: 3px solid #384af0;
+	outline-offset: 4px;
+}
+.header .status {
+	margin-inline-start: auto;
+}
+.header .control {
+	min-height: 40px;
+}
+.header .control[aria-pressed="true"] {
+	background: #ffad97;
+}
+@container (width > 860px) {
+	.palette {
+		grid-template-columns: repeat(24, 1fr);
+	}
+}
+@container (width < 520px) {
+	.palette {
+		grid-template-columns: repeat(8, 1fr);
+		gap: 10px;
+	}
+	.studio {
+		font-size: 12px;
+	}
+}
+@container (width < 410px) {
+	.header {
+		gap: 6px;
+	}
+	.header .control,
+	.header .status {
+		font-size: 12px;
+		padding: 6px 8px;
+	}
+}
+/* Short landscape pane, whether the phone or just the editor turned. */
+@container (width >= 480px) and (height <= 500px) {
+	.studio {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 10px 16px;
+		padding: 8px 14px;
+		align-items: center;
+		font-size: 12px;
+	}
+	.header {
+		grid-column: 1 / -1;
+	}
+	.logo {
+		font-size: 26px;
+	}
+	.frame {
+		grid-column: 1;
+		grid-row: 2;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: max(240px, calc((100cqh - 100px) * 3.25));
+		justify-self: center;
+		padding: 7px;
+		border-radius: 14px;
+	}
+	.palette {
+		grid-column: 2;
+		grid-row: 2;
+		grid-template-columns: repeat(4, clamp(28px, calc((100cqh - 116px) / 6), 44px));
+		gap: 9px;
+	}
+	.brush {
+		grid-column: 1;
+		grid-row: 3;
+	}
+	.tools {
+		grid-column: 2;
+		grid-row: 3;
+		justify-content: end;
+	}
+	.tools .control {
+		font-size: 12px;
+		padding: 6px;
+	}
+	.hint {
+		display: none;
+	}
+}
+@container (width >= 480px) and (height < 285px) {
+	.palette {
+		grid-template-columns: repeat(6, 28px);
+	}
+}
