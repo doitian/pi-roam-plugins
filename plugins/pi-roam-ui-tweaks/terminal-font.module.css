@@ -1,0 +1,16 @@
+/*
+ * The terminal font's section in the person's settings and the terminal's screen. The screen's family is this device's
+ * setting (--pi-roam-ui-tweaks-terminal-font on the root, set by the hold), else Pi Roam's own code stack. The two
+ * attribute selectors outrank the terminals plugin's `.content` font shorthand without depending on stylesheet order.
+ */
+.body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	max-inline-size: var(--semantic-dimension-size-max-width-content-medium);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+}
+
+:global([data-terminal-screen][data-terminal-screen]) {
+	font-family: var(--pi-roam-ui-tweaks-terminal-font, var(--semantic-font-family-code));
+}
