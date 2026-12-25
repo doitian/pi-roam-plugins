@@ -5,7 +5,7 @@ A live web view of hc-inbox inside Pi Roam, replacing `hc-inbox-tui` with a rich
 ## What it adds
 
 - **HC Inbox** (`ian.hc-inbox.inbox`): one seeded thing in Pi whose view is the inbox:
-  - Pending, Triage and Done lists with counts, search, and live polling of the local hc-inbox server.
+  - Pending, Tracking (open messages followed in Linear) and All lists with counts, search, and live polling of the local hc-inbox server.
   - Message detail with Markdown body, payload, labels, links, Linear state, and history.
   - Questions with choices (single or multi), Recommended badge, "Other" free text, per-question notes, Save answers and
     Send answers & finish; Dismiss tells whoever is waiting.

@@ -155,19 +155,20 @@ function messagePath(id: string, suffix = ""): string {
 
 export async function snapshot(): Promise<Snapshot> {
 	try {
-		const [health, pending, triage, done] = await Promise.all([
+		const [health, pending, triage, fresh, done] = await Promise.all([
 			api("GET", "/v1/health"),
 			api("GET", `/v1/messages?status=pending&limit=${LIST_LIMIT}`),
 			api("GET", `/v1/messages?status=triage&limit=${LIST_LIMIT}`),
+			api("GET", `/v1/messages?status=new&limit=${LIST_LIMIT}`),
 			api("GET", `/v1/messages?status=done&limit=100`),
 		]);
-		const lists = [pending, triage, done] as { messages?: Message[] }[];
+		const lists = [pending, triage, fresh, done] as { messages?: Message[] }[];
 		return {
 			ok: true,
 			health: health as Health,
 			pending: lists[0]?.messages ?? [],
-			triage: lists[1]?.messages ?? [],
-			done: lists[2]?.messages ?? [],
+			triage: [...(lists[2]?.messages ?? []), ...(lists[1]?.messages ?? [])],
+			done: lists[3]?.messages ?? [],
 			suggestions: await suggestions(),
 			at: Date.now(),
 		};

@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The tabs are Pending, Tracking (messages tracked in Linear, no longer among the pending ones) and All, which has the
+  messages in triage and the finished ones, each with its state.
 - Selecting text in a review opens Approve, Comment and Reject at the mouse. A comment is written there, so the document
   stays where it is.
 - Annotated passages stay marked in the document: approved, commented or rejected. Click one to read or remove its note.

@@ -20,7 +20,7 @@ export const InboxKind = hcInboxPlugin.thing("inbox", {
 	version: 1,
 	state: {},
 	methods: {
-		/** Every list the view shows (pending, triage, done), health counts, and address suggestions. */
+		/** Every list the view shows (open and finished messages), health counts, and address suggestions. */
 		snapshot: method(obj({}), unknown()),
 		/** One message with its history. */
 		message: method(obj({ id: str() }), unknown()),
