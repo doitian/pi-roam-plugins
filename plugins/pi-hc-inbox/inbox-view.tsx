@@ -1,4 +1,4 @@
-// The HC Inbox view: pending/triage/done messages on the left, the selected message on the right, live from the local
+// The HC Inbox view: pending, tracked or all messages on the left, the selected message on the right, live from the local
 // hc-inbox server through the kind's methods. Questions, replies, forwards, Linear tracking and reviews (Markdown with
 // Mermaid diagrams and text annotations, folders, and git diffs) all act through the server and refresh immediately.
 
@@ -8,14 +8,14 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { InboxMarkdown } from "./markdown.tsx";
 import { QuestionsSection } from "./questions-section.tsx";
 import { ReviewPanel } from "./review-panel.tsx";
+import { countIn, inTab, messagesIn, TABS, type Tab, withMessage } from "./tabs.ts";
 import type { Address, Answer, HistoryEntry, LinearIssue, Message, Snapshot } from "./types.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 /** How long a finished message takes to slide away: `hci-leave` in the CSS. */
 const LEAVE_MS = 180;
 
-type Tab = "pending" | "triage" | "done";
-/** What just happened, over the inbox rather than in a message: `about`, the message finished, may be gone by then. */
+/** What just happened, over the inbox rather than in a message: `about`, the message it left, may be gone by then. */
 type Notice = { readonly text: string; readonly about?: string };
 type Menu = "forward" | "linear" | undefined;
 
@@ -52,11 +52,6 @@ function firstLine(title: string): string {
 		.filter((line) => line !== "");
 	if (lines.length === 0) return title;
 	return lines.length > 1 ? `${lines[0]} …` : lines[0]!;
-}
-
-/** The title of a message that is done: its notice outlives it on the screen. */
-function finishedTitle(message: Message | undefined): string | undefined {
-	return message?.status === "done" ? firstLine(message.title) : undefined;
 }
 
 function relativeTime(iso: string): string {
@@ -206,7 +201,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const [detail, setDetail] = useState<Message | undefined>();
 	const [detailError, setDetailError] = useState<string | undefined>();
 	const [notice, setNotice] = useState<Notice | undefined>();
-	/** The finished message sliding away, then the one slid in after it. */
+	/** The message sliding away once it left the tab, then the one slid in after it. */
 	const [leaving, setLeaving] = useState<string | undefined>();
 	const [arrived, setArrived] = useState<string | undefined>();
 	const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -295,7 +290,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 
 	const active = useMemo(() => {
 		if (snap === undefined || !snap.ok) return [] as Message[];
-		const list = snap[tab];
+		const list = messagesIn(tab, snap);
 		const query = search.trim().toLowerCase();
 		if (query === "") return list;
 		return list.filter((message) => {
@@ -328,28 +323,9 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		void pollDetail();
 	});
 
-	/** Moves a finished message out of the pending/triage lists right away, so auto-selection cannot pick it again. */
-	const applyDone = (message: Message) => {
-		setSnap((before) => {
-			if (before === undefined || !before.ok) return before;
-			const inPending = before.pending.some((entry) => entry.id === message.id);
-			const inTriage = before.triage.some((entry) => entry.id === message.id);
-			const inDone = before.done.some((entry) => entry.id === message.id);
-			if (!inPending && !inTriage && !inDone) return before;
-			const counts = { ...before.health.counts };
-			if (inPending) counts.pending = Math.max(0, counts.pending - 1);
-			if (inTriage) counts.triage = Math.max(0, counts.triage - 1);
-			if (!inDone) counts.done += 1;
-			return {
-				...before,
-				health: { ...before.health, counts },
-				pending: inPending ? before.pending.filter((entry) => entry.id !== message.id) : before.pending,
-				triage: inTriage ? before.triage.filter((entry) => entry.id !== message.id) : before.triage,
-				done: inDone
-					? before.done.map((entry) => (entry.id === message.id ? message : entry))
-					: [message, ...before.done],
-			};
-		});
+	/** Shows a message the person changed as it is now, in the lists too, so auto-selection cannot pick it again. */
+	const applyChange = (message: Message) => {
+		setSnap((before) => (before?.ok ? withMessage(before, message) : before));
 	};
 
 	/** Selects what the person picked, at once. */
@@ -360,7 +336,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		setSelectedId(id);
 	};
 
-	/** Slides the finished message away, then the message `id` in (none: back to the list). */
+	/** Slides the message that left away, then the message `id` in (none: back to the list). */
 	const advanceTo = (finished: Message, id: string | undefined) => {
 		clearTimeout(leaveTimer.current);
 		setLeaving(finished.id);
@@ -372,7 +348,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	};
 
 	/**
-	 * Goes to the next message in the visible list after one is finished (or returns to the list when none is left);
+	 * Goes to the next message in the visible list after one left it (or returns to the list when none is left);
 	 * `false` when the person has moved to another message meanwhile, where they stay.
 	 */
 	const advanceFrom = (finished: Message): boolean => {
@@ -393,36 +369,42 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		return true;
 	};
 
+	/** The title of a message that left the tab: the next one shows by the time the notice is read. */
+	const noticeAbout = (message: Message | undefined): string | undefined =>
+		message !== undefined && (message.status === "done" || !inTab(tab, message))
+			? firstLine(message.title)
+			: undefined;
+
 	const changed = (message: Message | undefined, text: string | undefined) => {
 		let advanced = false;
 		if (message !== undefined) {
-			if (message.status === "done" && tab !== "done") {
-				applyDone(message);
+			applyChange(message);
+			if (!inTab(tab, message)) {
 				advanced = advanceFrom(message);
 			} else if (selectedRef.current === message.id) {
 				setDetail(message);
 			}
 		}
-		if (text !== undefined) setNotice({ text, about: finishedTitle(message) });
+		if (text !== undefined) setNotice({ text, about: noticeAbout(message) });
 		refreshList();
 		if (!advanced) refreshDetail();
 	};
 
-	const act = async (label: string, call: (ctx: Context) => Promise<unknown>, options: { advance?: boolean } = {}) => {
+	const act = async (label: string, call: (ctx: Context) => Promise<unknown>) => {
 		setNotice(undefined);
 		const result = await mutate.run(call);
 		if (result.kind === "done") {
 			const value = result.value;
 			let advanced = false;
 			if (isMessage(value)) {
-				if (options.advance === true && value.status === "done" && tab !== "done") {
-					applyDone(value);
+				applyChange(value);
+				if (!inTab(tab, value)) {
 					advanced = advanceFrom(value);
 				} else if (selectedRef.current === value.id) {
 					setDetail(value);
 				}
 			}
-			setNotice({ text: label, about: isMessage(value) ? finishedTitle(value) : undefined });
+			setNotice({ text: label, about: isMessage(value) ? noticeAbout(value) : undefined });
 			refreshList();
 			if (!advanced) refreshDetail();
 			return value;
@@ -438,7 +420,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			return;
 		}
 		if (snap === undefined || !snap.ok) return;
-		const list = snap[next];
+		const list = messagesIn(next, snap);
 		if (selectedId === undefined || !list.some((message) => message.id === selectedId)) {
 			choose(list[0]?.id);
 		}
@@ -448,9 +430,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (detail === undefined || write === undefined) return;
 		const open = openQuestionCount(detail);
 		if (open > 0 && !window.confirm("This message has unanswered questions. Mark it done anyway?")) return;
-		void act("Marked done", (ctx) => write.done({ id: detail.id, if_version: detail.version }, ctx), {
-			advance: true,
-		});
+		void act("Marked done", (ctx) => write.done({ id: detail.id, if_version: detail.version }, ctx));
 	};
 
 	const doDismiss = () => {
@@ -458,9 +438,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (!window.confirm("Dismiss this message? Whoever is waiting on it will be told you dismissed it.")) {
 			return;
 		}
-		void act("Dismissed", (ctx) => write.dismiss({ id: detail.id, if_version: detail.version }, ctx), {
-			advance: true,
-		});
+		void act("Dismissed", (ctx) => write.dismiss({ id: detail.id, if_version: detail.version }, ctx));
 	};
 
 	const doForward = async () => {
@@ -526,14 +504,6 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const linearUrl = safeHref(detail?.linear?.url);
 	const linearProjects = health?.linear_projects ?? [];
 	const linearEnabled = health?.linear === true;
-	const tabCount = (name: Tab): number | undefined =>
-		health === undefined
-			? undefined
-			: name === "pending"
-				? health.counts.pending
-				: name === "triage"
-					? health.counts.triage
-					: health.counts.done;
 	const replies = (detail?.history ?? []).filter((entry) => entry.event === "replied");
 
 	return (
@@ -563,7 +533,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 					</button>
 				</div>
 				<div className={c("hci-tabs")} role="tablist">
-					{(["pending", "triage", "done"] as Tab[]).map((name) => (
+					{TABS.map(({ tab: name, title }) => (
 						<button
 							type="button"
 							role="tab"
@@ -572,8 +542,8 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 							className={c("hci-tab", tab === name && "hci-tab-on")}
 							onClick={() => chooseTab(name)}
 						>
-							<span>{name === "pending" ? "Pending" : name === "triage" ? "Triage" : "Done"}</span>
-							{tabCount(name) !== undefined && <span className={c("hci-tab-count")}>{tabCount(name)}</span>}
+							<span>{title}</span>
+							{snap?.ok && <span className={c("hci-tab-count")}>{countIn(name, snap)}</span>}
 						</button>
 					))}
 				</div>
@@ -590,11 +560,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 					{snapError !== undefined && <div className={c("hci-error hci-list-error")}>{snapError}</div>}
 					{active.length === 0 ? (
 						<div className={c("hci-empty")}>
-							{tab === "pending"
-								? "Inbox zero — nothing pending."
-								: tab === "triage"
-									? "Nothing in triage."
-									: "Nothing done yet."}
+							{search.trim() === "" ? TABS.find((entry) => entry.tab === tab)?.empty : "Nothing found."}
 						</div>
 					) : (
 						active.map((message) => {
@@ -625,8 +591,10 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 										{message.linear?.linked === true && (
 											<span className={c("hci-badge")}>{message.linear.identifier}</span>
 										)}
-										{message.status === "done" && message.resolution != null && (
-											<span className={c("hci-badge")}>{message.resolution}</span>
+										{tab === "all" && (
+											<span className={c("hci-badge", `hci-status-${message.status}`)}>
+												{message.status === "done" ? (message.resolution ?? "done") : message.status}
+											</span>
 										)}
 										{(message.labels ?? []).slice(0, 2).map((label) => (
 											<span className={c("hci-badge hci-badge-quiet")} key={label}>
@@ -637,6 +605,9 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								</button>
 							);
 						})
+					)}
+					{tab === "all" && snap?.ok && countIn("all", snap) > messagesIn("all", snap).length && (
+						<div className={c("hci-list-note")}>Older finished messages aren't listed or searched.</div>
 					)}
 				</div>
 			</aside>

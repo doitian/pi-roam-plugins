@@ -84,7 +84,9 @@ export type Snapshot =
 			ok: true;
 			health: Health;
 			pending: Message[];
+			/** Not for the person yet: new, or with a bot in triage. */
 			triage: Message[];
+			/** The latest finished ones. */
 			done: Message[];
 			suggestions: string[];
 			at: number;

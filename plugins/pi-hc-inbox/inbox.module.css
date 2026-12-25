@@ -230,6 +230,12 @@
 	gap: 4px;
 	margin-top: 1px;
 }
+.hci-list-note {
+	padding: 10px;
+	color: var(--hci-muted);
+	font-size: 12px;
+	text-align: center;
+}
 .hci-main-empty {
 	flex: 1;
 	display: flex;

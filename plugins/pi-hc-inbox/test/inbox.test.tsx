@@ -62,6 +62,7 @@ beforeEach(async () => {
 						health: {
 							version: "1",
 							last_seq: 1,
+							linear: true,
 							counts: { new: 0, triage: 0, pending: by("pending").length, done: by("done").length },
 						},
 						pending: by("pending"),
@@ -89,7 +90,13 @@ beforeEach(async () => {
 					},
 					dismiss: unused,
 					forward: unused,
-					trackLinear: unused,
+					trackLinear: async ({ id }: { id: string }) => {
+						const linear = { id: "l1", identifier: "SC-1", url: "https://linear.app/x/SC-1", linked: true };
+						messages = messages.map((message) =>
+							message.id === id ? { ...message, linear, version: 2 } : message,
+						);
+						return messages.find((message) => message.id === id)!;
+					},
 					unlinkLinear: unused,
 					readPath: unused,
 				})),
@@ -183,4 +190,29 @@ it("keeps an own answer and the choices of a question apart", async () => {
 			{ question: "q2", selected: ["Friday"] },
 		]),
 	);
+});
+
+it("moves a message tracked in Linear to Tracking, and has everything in All", async () => {
+	const tab = (name: RegExp) => page.screen.getByRole("tab", { name });
+	const rows = () => [...document.querySelectorAll(".hci-row-title")].map((row) => row.textContent);
+	press("Linear");
+	fireEvent.click(await page.screen.findByRole("button", { name: "Track in Linear" }));
+	await waitFor(() => assert.equal(shown(), "Second"));
+	assert.equal(toast(), "Tracked in LinearFirst");
+	await waitFor(() => assert.deepEqual(rows(), ["Second", "Third"]));
+	press("Done");
+	await waitFor(() => assert.equal(shown(), "Third"));
+
+	fireEvent.click(tab(/^Tracking\s*1$/));
+	await waitFor(() => assert.equal(shown(), "First"));
+	await waitFor(() => assert.deepEqual(rows(), ["First"]));
+	fireEvent.click(tab(/^All\s*3$/));
+	await waitFor(() => assert.deepEqual(rows().sort(), ["First", "Second", "Third"]));
+	// What is finished in All stays there, and so does the person.
+	press("Done");
+	await waitFor(() => assert.equal(toast(), "Marked doneFirst"));
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	assert.equal(shown(), "First");
+	assert.equal(tab(/^Tracking/).textContent, "Tracking0");
+	assert.deepEqual(page.errors, []);
 });
