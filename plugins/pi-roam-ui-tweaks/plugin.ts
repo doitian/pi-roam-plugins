@@ -10,5 +10,11 @@ export const messages = uiTweaksPlugin.messages({
 		nextSession: "Next session",
 		previousSession: "Previous session",
 		title: "Terminal toggle",
+		terminalFont: "Terminal font",
+		fontFamily: "Font family",
+		fontPlaceholder: "CartographCF Nerd Font",
+		fontReset: "Reset",
+		fontHint:
+			"A font installed on this device, or several separated by commas (a Nerd Font draws the terminal's symbols). Saved on this device only; empty uses Pi Roam's own font.",
 	},
 });

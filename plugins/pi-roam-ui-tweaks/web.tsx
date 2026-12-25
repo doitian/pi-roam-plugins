@@ -1,15 +1,18 @@
-// The terminal toggle's web facet: commands that toggle the Terminals pane and cycle the sessions beside the current one.
+// The terminal toggle's web facet: commands that toggle the Terminals pane and cycle the sessions beside the current
+// one, and this device's terminal font (its section in the person's settings and the page hold that applies it).
 
-import { defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	command,
 	type Command,
+	pageHold,
 	plugin,
 	TerminalIcon,
 	useCommand,
 	useLinks,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
+import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -21,6 +24,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { TerminalsPane } from "@earendil-works/pi-roam/v1/web/terminals";
 import { messages, uiTweaksPlugin } from "./plugin.ts";
+import { TerminalFontHold, TerminalFontSection } from "./terminal-font.tsx";
 
 const toggleWeb = plugin("pi-roam-ui-tweaks");
 const TogglePart = toggleWeb.sidePart<undefined>("bridge");
@@ -106,9 +110,17 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 }
 
 export default defineFacet((_host, self) => {
+	self.contribute(Translations, messages.translations);
 	command(self, ToggleTerminal);
 	command(self, NextSession);
 	command(self, PreviousSession);
+	pageHold(self, TerminalFontHold);
+	preferenceSection(self, {
+		name: "terminal-font",
+		title: messages.message("terminalFont"),
+		icon: TerminalIcon,
+		component: TerminalFontSection,
+	});
 	composerPart(self, { slot: "controls", part: uiTweaksPlugin.id("tabs"), component: TabsBridge });
 	self.contribute(SessionParts, [
 		sidePart({
