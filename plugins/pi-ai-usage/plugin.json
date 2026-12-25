@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "ian.ai-usage",
+	"version": "0.1.0",
+	"title": "AI usage",
+	"description": "Shows what is left of every AI provider's limits and credit (Claude, Codex, Gemini, Radius, xAI) from the title bar, read with the logins of Pi's model providers, or of their command line tools where Pi has none.",
+	"icon": "monitoring",
+	"requires": ["pi.providers"]
+}

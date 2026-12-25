@@ -1,9 +1,8 @@
-// The exported annotation and approval Markdown matches plannotator-tui's export shapes, and line spans map a rendered
-// selection back into the source when it can.
+// The exported annotation and approval Markdown matches plannotator-tui's export shapes.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { annotationsFeedback, approvalMessage, findLines, type Note } from "../review-format.ts";
+import { annotationsFeedback, approvalMessage, type Note } from "../review-format.ts";
 
 const notes: Note[] = [
 	{
@@ -77,11 +76,4 @@ test("approval with notes uses Plannotator's approvedWithNotes message and optio
 	assert.ok(out.includes("\n\nFile: /tmp/plan.md\n\n# Annotations on plan.md"));
 	assert.ok(out.endsWith("Carry the notes into subsequent work where applicable."));
 	assert.equal(approvalMessage("", "   "), "The user approved.");
-});
-
-test("findLines finds a quote in source and maps it to 1-based lines", () => {
-	const source = "# Title\n\nSome text here\nmore text\n";
-	assert.deepEqual(findLines(source, "text here"), [3, 3]);
-	assert.deepEqual(findLines(source, "Some text here\nmore"), [3, 4]);
-	assert.equal(findLines(source, "missing"), undefined);
 });

@@ -1,0 +1,5 @@
+/* A window too short for every provider scrolls the panel. */
+.popup {
+	max-block-size: var(--available-height);
+	overflow-y: auto;
+}

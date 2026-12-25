@@ -10,6 +10,17 @@
   approve/approve-with-notes/request-changes actions.
 - Folder browsing and colored diff reviews (base, commit, PR, staged, unstaged, uncommitted).
 
+### Changed
+
+- Selecting text in a review opens Approve, Comment and Reject at the mouse. A comment is written there, so the document
+  stays where it is.
+- Annotated passages stay marked in the document: approved, commented or rejected. Click one to read or remove its note.
+- Finishing a message slides it away and the next one in, and what was done is said at the foot of the inbox with the
+  finished message's title, no longer under the next one's.
+- Annotations quote the Markdown source with its lines and are sent in document order, as plannotator-tui's are.
+
 ### Fixed
 
+- An own answer under Other and the choices of a question exclude each other: writing one clears the other.
 - Sequence diagrams with a semicolon in a label are drawn instead of showing their source.
+- Selections and marks run through inline code without gaps, and half-selected code or links are quoted whole.

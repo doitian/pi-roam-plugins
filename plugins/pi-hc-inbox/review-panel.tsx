@@ -3,13 +3,25 @@
 // finishes the message; sending annotations leaves it pending, as the TUI does).
 
 import { useAction } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
+	useCallback,
+	useEffect,
+	useEffectEvent,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { AddedNotice, AnnotatePopup, NoteCard, type Point } from "./annotate-popup.tsx";
+import { useNoteHighlights } from "./highlights.ts";
+import { locateInSource, locateRendered, wordsSelected } from "./locate.ts";
 import { InboxMarkdown } from "./markdown.tsx";
 import { restoreSemicolons } from "./markdown-source.ts";
 import {
 	annotationsFeedback,
 	approvalMessage,
-	findLines,
+	inDocumentOrder,
 	type Note,
 	type NoteKind,
 	newNoteId,
@@ -19,7 +31,10 @@ import { c, type InboxHeld } from "./web-shared.ts";
 
 type RootMode = "file" | "folder" | "document" | "diff";
 
-type Selection = { quote: string; x: number; y: number; source: string };
+/** Text selected to annotate, at `point`; `draft` once a comment on it is being written. */
+type Selection = Pick<Note, "quote" | "lines" | "start" | "words"> & { point: Point; draft?: string };
+
+const KIND_LABELS: Record<NoteKind, string> = { good: "Approve", comment: "Comment", delete: "Reject" };
 
 function formatBytes(size: number | undefined): string {
 	if (size === undefined) return "";
@@ -89,9 +104,18 @@ export function ReviewPanel({
 	const [notes, setNotes] = useState<Note[]>([]);
 	const [general, setGeneral] = useState("");
 	const [selection, setSelection] = useState<Selection | undefined>();
-	const [focusNote, setFocusNote] = useState<string | undefined>();
+	const [added, setAdded] = useState<{ id: string; text: string; point: Point } | undefined>();
+	const [card, setCard] = useState<{ id: string; point: Point } | undefined>();
 	const contentRef = useRef<HTMLDivElement | null>(null);
-	const noteRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+	const popupRef = useRef<HTMLDivElement | null>(null);
+	const clearAdded = useCallback(() => setAdded(undefined), []);
+
+	const text = view?.kind === "file" || view?.kind === "document" ? view.text : undefined;
+	const rendered = view?.kind === "document" || (view?.kind === "file" && view.markdown && !sourceView);
+	const shownFile = annotationName(view, rootMode, message);
+	const shownNotes = useMemo(() => notes.filter((note) => note.file === shownFile), [notes, shownFile]);
+	const noteAt = useNoteHighlights(contentRef, shownNotes, text, rendered);
+	const cardNote = card === undefined ? undefined : notes.find((note) => note.id === card.id);
 
 	const loadReview = useEffectEvent(async () => {
 		if (read === undefined) return;
@@ -124,7 +148,8 @@ export function ReviewPanel({
 		setNotes([]);
 		setGeneral("");
 		setSelection(undefined);
-		setFocusNote(undefined);
+		setAdded(undefined);
+		setCard(undefined);
 		setOpened(message.review != null);
 		if (message.review != null) void loadReview();
 	}, [message.id]);
@@ -136,27 +161,34 @@ export function ReviewPanel({
 		}
 	}, [message.review, opened]);
 
+	// The choices go away on a scroll, a press elsewhere or Escape; a comment with words in it only by its own buttons.
+	const popupOpen = selection !== undefined || card !== undefined;
+	const choosing = popupOpen && selection?.draft === undefined;
+	const hasDraft = (selection?.draft ?? "").trim() !== "";
 	useEffect(() => {
-		if (focusNote === undefined) return;
-		const element = noteRefs.current.get(focusNote);
-		if (element !== undefined) {
-			element.focus();
-			noteRefs.current.delete(focusNote);
-		}
-		setFocusNote(undefined);
-	}, [focusNote]);
-
-	const selectionOpen = selection !== undefined;
-	useEffect(() => {
-		if (!selectionOpen) return;
-		const hide = () => setSelection(undefined);
-		window.addEventListener("scroll", hide, true);
-		window.addEventListener("resize", hide);
-		return () => {
-			window.removeEventListener("scroll", hide, true);
-			window.removeEventListener("resize", hide);
+		if (!popupOpen || hasDraft) return;
+		const hide = () => {
+			setSelection(undefined);
+			setCard(undefined);
 		};
-	}, [selectionOpen]);
+		const press = (event: Event) => {
+			if (!(event.target instanceof Node && popupRef.current?.contains(event.target))) hide();
+		};
+		const key = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.isComposing) return;
+			event.preventDefault();
+			event.stopPropagation();
+			hide();
+		};
+		window.addEventListener("mousedown", press, true);
+		window.addEventListener("keydown", key, true);
+		if (choosing) window.addEventListener("scroll", hide, true);
+		return () => {
+			window.removeEventListener("mousedown", press, true);
+			window.removeEventListener("keydown", key, true);
+			window.removeEventListener("scroll", hide, true);
+		};
+	}, [popupOpen, choosing, hasDraft]);
 
 	const openRelative = async (rel: string) => {
 		if (read === undefined) return;
@@ -179,43 +211,79 @@ export function ReviewPanel({
 		void openRelative(parent);
 	};
 
-	const captureSelection = () => {
-		const el = contentRef.current;
-		const sel = window.getSelection();
-		if (el === null || sel === null || sel.isCollapsed || sel.rangeCount === 0) {
-			setSelection(undefined);
+	const canAnnotate = message.status !== "done" && write !== undefined;
+
+	/** Offers to annotate what is selected in the document, at `point` or, for the keyboard, under the selection. */
+	const captureSelection = (point?: Point) => {
+		if (hasDraft) return;
+		setSelection(undefined);
+		const content = contentRef.current;
+		const selected = window.getSelection();
+		if (!canAnnotate || content === null || selected === null) return;
+		if (selected.isCollapsed) {
+			// A click on an annotated passage shows its note.
+			const note = point === undefined ? undefined : noteAt(point.x, point.y);
+			if (note !== undefined && point !== undefined) setCard({ id: note.id, point });
 			return;
 		}
-		const anchor = sel.anchorNode;
-		const focus = sel.focusNode;
-		if (anchor === null || focus === null || !el.contains(anchor) || !el.contains(focus)) {
-			setSelection(undefined);
-			return;
-		}
-		const quote = restoreSemicolons(sel.toString()).replace(/^\s+|\s+$/g, "");
-		if (quote === "") {
-			setSelection(undefined);
-			return;
-		}
-		const rect = sel.getRangeAt(0).getBoundingClientRect();
-		const source = view !== undefined && (view.kind === "file" || view.kind === "document") ? view.text : "";
-		setSelection({ quote, x: rect.left + rect.width / 2, y: rect.top, source });
+		if (selected.rangeCount === 0 || view === undefined || (view.kind !== "file" && view.kind !== "document")) return;
+		const range = selected.getRangeAt(0);
+		if (!content.contains(range.startContainer) || !content.contains(range.endContainer)) return;
+		const picked = selected.toString();
+		const quote = restoreSemicolons(picked.trim());
+		if (quote === "") return;
+		const before = document.createRange();
+		before.setStart(content, 0);
+		before.setEnd(range.startContainer, range.startOffset);
+		const shownBefore = before.toString();
+		const located = rendered
+			? locateRendered(view.text, quote, shownBefore)
+			: locateInSource(view.text, picked.trim(), shownBefore.length + picked.length - picked.trimStart().length);
+		const rect = point === undefined ? range.getBoundingClientRect() : undefined;
+		setAdded(undefined);
+		setSelection({
+			quote: located?.quote ?? quote,
+			lines: located?.lines,
+			start: located?.start,
+			words: located === undefined && rendered ? wordsSelected(quote, shownBefore) : undefined,
+			point: point ?? { x: rect?.left ?? 0, y: rect?.bottom ?? 0 },
+		});
 	};
 
-	const addNoteFromSelection = () => {
+	/** Follows a selection from its press to its release, which may be outside the document. */
+	const startSelecting = (event: ReactMouseEvent) => {
+		// A link or a button keeps its own click.
+		if (event.button !== 0) return;
+		const pressed = event.target instanceof Element ? event.target.closest("a, button") : null;
+		const released = (up: MouseEvent) => {
+			// A press on the old selection clears it only after the release.
+			setTimeout(() => {
+				if (pressed !== null && window.getSelection()?.isCollapsed !== false) return;
+				captureSelection({ x: up.clientX, y: up.clientY });
+			}, 0);
+		};
+		window.addEventListener("mouseup", released, { once: true });
+	};
+
+	const captureKeys = (event: ReactKeyboardEvent) => {
+		if (event.shiftKey || event.key === "Shift") captureSelection();
+	};
+
+	const addNote = (kind: NoteKind, body: string) => {
 		if (selection === undefined) return;
-		const current = view;
-		const file = annotationName(current, rootMode, message);
+		const { quote, lines, start, words, point } = selection;
 		const note: Note = {
 			id: newNoteId(),
-			kind: "comment",
-			quote: selection.quote,
-			body: "",
-			file,
-			lines: findLines(selection.source, selection.quote),
+			kind,
+			quote,
+			body,
+			file: shownFile,
+			lines,
+			start,
+			words,
 		};
-		setNotes((before) => [...before, note]);
-		setFocusNote(note.id);
+		setNotes((before) => inDocumentOrder([...before, note]));
+		setAdded({ id: note.id, text: `${KIND_LABELS[kind]} added · ${notes.length + 1} in total`, point });
 		setSelection(undefined);
 		window.getSelection()?.removeAllRanges();
 	};
@@ -320,9 +388,8 @@ export function ReviewPanel({
 				<div
 					className={c("hci-md hci-selectable")}
 					ref={contentRef}
-					onMouseDown={() => setSelection(undefined)}
-					onMouseUp={captureSelection}
-					onKeyUp={captureSelection}
+					onMouseDown={startSelecting}
+					onKeyUp={captureKeys}
 				>
 					<InboxMarkdown text={file.text} />
 				</div>
@@ -331,9 +398,8 @@ export function ReviewPanel({
 				<div
 					className={c("hci-code-wrap hci-selectable")}
 					ref={contentRef}
-					onMouseDown={() => setSelection(undefined)}
-					onMouseUp={captureSelection}
-					onKeyUp={captureSelection}
+					onMouseDown={startSelecting}
+					onKeyUp={captureKeys}
 				>
 					<pre className={c("hci-code")}>{file.text}</pre>
 				</div>
@@ -476,9 +542,8 @@ export function ReviewPanel({
 							<div
 								className={c("hci-md hci-selectable")}
 								ref={contentRef}
-								onMouseDown={() => setSelection(undefined)}
-								onMouseUp={captureSelection}
-								onKeyUp={captureSelection}
+								onMouseDown={startSelecting}
+								onKeyUp={captureKeys}
 							>
 								<InboxMarkdown text={view.text} />
 							</div>
@@ -503,7 +568,7 @@ export function ReviewPanel({
 										<div className={c("hci-notes")}>
 											<div className={c("hci-section-label")}>Annotations ({notes.length})</div>
 											{notes.map((note, index) => (
-												<div className={c("hci-note")} key={note.id}>
+												<div className={c(`hci-note hci-kind-${note.kind}`)} key={note.id}>
 													<div className={c("hci-note-head")}>
 														<span className={c("hci-note-num")}>
 															#{index + 1}
@@ -527,9 +592,9 @@ export function ReviewPanel({
 																updateNote(note.id, { kind: event.target.value as NoteKind })
 															}
 														>
-															<option value="comment">Comment</option>
-															<option value="delete">Remove</option>
-															<option value="good">Looks good</option>
+															<option value="good">{KIND_LABELS.good}</option>
+															<option value="comment">{KIND_LABELS.comment}</option>
+															<option value="delete">{KIND_LABELS.delete}</option>
 														</select>
 														<button
 															type="button"
@@ -541,17 +606,13 @@ export function ReviewPanel({
 													</div>
 													<blockquote className={c("hci-quote")}>{note.quote}</blockquote>
 													<textarea
-														ref={(element) => {
-															if (element === null) noteRefs.current.delete(note.id);
-															else noteRefs.current.set(note.id, element);
-														}}
 														className={c("hci-textarea")}
 														rows={2}
 														value={note.body}
 														onChange={(event) => updateNote(note.id, { body: event.target.value })}
 														placeholder={
 															note.kind === "delete"
-																? "Why remove it? (optional)"
+																? "I don't want this. (optional: say why)"
 																: note.kind === "good"
 																	? "Optional note…"
 																	: "What should change?"
@@ -605,16 +666,33 @@ export function ReviewPanel({
 					{message.status === "done" && <div className={c("hci-muted hci-pad")}>This message is done.</div>}
 				</>
 			)}
-			{selection !== undefined && (
-				<button
-					type="button"
-					className={c("hci-float-btn")}
-					onMouseDown={(event) => event.preventDefault()}
-					onClick={addNoteFromSelection}
-				>
-					＋ Annotate
-				</button>
-			)}
+			<div ref={popupRef} className={c("hci-pop-host")}>
+				{selection !== undefined && (
+					<AnnotatePopup
+						point={selection.point}
+						quote={selection.quote}
+						draft={selection.draft}
+						onDraft={(draft) => setSelection({ ...selection, draft })}
+						onAdd={addNote}
+						onClose={() => setSelection(undefined)}
+					/>
+				)}
+				{card !== undefined && cardNote !== undefined && (
+					<NoteCard
+						point={card.point}
+						kind={cardNote.kind}
+						label={KIND_LABELS[cardNote.kind]}
+						body={cardNote.body}
+						onRemove={() => {
+							removeNote(cardNote.id);
+							setCard(undefined);
+						}}
+					/>
+				)}
+				{added !== undefined && (
+					<AddedNotice key={added.id} point={added.point} text={added.text} onDone={clearAdded} />
+				)}
+			</div>
 		</section>
 	);
 }

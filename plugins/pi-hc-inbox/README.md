@@ -13,7 +13,7 @@ A live web view of hc-inbox inside Pi Roam, replacing `hc-inbox-tui` with a rich
     Linear tracking/unlinking.
   - Reviews:
     - **Markdown** (file, folder or message body): rendered by Elanor Markdown, including **Mermaid diagrams** (drawn by
-      Pi's built-in Pele engine). Select text to annotate it as a Comment, Remove or Looks good note, add general notes,
+      Pi's built-in Pele engine). Select text to Approve, Comment on or Reject it in a popup at the mouse, add general notes,
       and send the annotations to the sender as `# Annotations on …` Markdown. Approve (bare or with notes) marks the
       message done with Plannotator's `# Approved with Notes` text; Send annotations / Request changes leaves it
       pending.
