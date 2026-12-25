@@ -7,11 +7,13 @@ import { InboxMarkdown } from "./markdown.tsx";
 import type { Message, Question } from "./types.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
+/** An answer being written: an own answer (`other`) stands instead of the choices, never beside them. */
 type Draft = { selected: string[]; other: string; note: string };
 
 function draftOf(message: Message, questionId: string): Draft {
 	const answer = message.answers.find((entry) => entry.question === questionId);
-	return { selected: answer?.selected ?? [], other: answer?.other ?? "", note: answer?.note ?? "" };
+	const other = answer?.other ?? "";
+	return { selected: other.trim() === "" ? (answer?.selected ?? []) : [], other, note: answer?.note ?? "" };
 }
 
 function draftsFrom(message: Message): Record<string, Draft> {
@@ -93,10 +95,14 @@ export function QuestionsSection({
 			const selected = current.selected.includes(choice)
 				? current.selected.filter((item) => item !== choice)
 				: [...current.selected, choice];
-			update(question.id, { selected });
+			update(question.id, { selected, other: "" });
 		} else {
-			update(question.id, { selected: [choice] });
+			update(question.id, { selected: [choice], other: "" });
 		}
+	};
+
+	const writeOther = (question: Question, other: string) => {
+		update(question.id, other.trim() === "" ? { other } : { other, selected: [] });
 	};
 
 	const allAnswered = message.questions.every((question) => isAnswered(draft[question.id]));
@@ -204,7 +210,7 @@ export function QuestionsSection({
 								<input
 									className={c("hci-input")}
 									value={value.other}
-									onChange={(event) => update(question.id, { other: event.target.value })}
+									onChange={(event) => writeOther(question, event.target.value)}
 									placeholder={choices.length > 0 ? "Something else…" : "Write your answer…"}
 								/>
 							</label>

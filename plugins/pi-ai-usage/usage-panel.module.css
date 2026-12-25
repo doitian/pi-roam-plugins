@@ -1,0 +1,198 @@
+.panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large);
+	inline-size: 22rem;
+	max-inline-size: 100%;
+	font: var(--semantic-typography-ui-primary);
+	color: var(--semantic-color-text-primary);
+}
+
+/* The sheet on a phone gives the width. */
+@media (width < 48rem) {
+	.panel {
+		inline-size: auto;
+	}
+}
+
+.provider {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.head {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.name {
+	flex: none;
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	text-decoration: none;
+}
+
+.account {
+	margin-inline-start: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+}
+
+.limit {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.line {
+	display: grid;
+	grid-template-columns: 1fr auto 5rem 3.5rem;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-small);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.reset {
+	color: var(--semantic-color-text-secondary);
+}
+
+.left,
+.pace {
+	text-align: end;
+}
+
+/* Credit has no pace: its amount takes that room. */
+.left:last-child {
+	grid-column: span 2;
+}
+
+.pace {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* Kept without an arrow too, so the numbers line up. */
+.arrow {
+	display: inline-block;
+	inline-size: 1em;
+}
+
+.pace[data-ai-usage-pace="slow"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.pace[data-ai-usage-pace="use"] {
+	color: var(--semantic-color-text-information);
+}
+
+.limit[data-ai-usage-level="out"] .left {
+	color: var(--semantic-color-text-negative);
+}
+
+.bar {
+	position: relative;
+}
+
+/* The time left: a line across the bar, set off from the fill on either side. */
+.mark,
+.sample {
+	inline-size: 2px;
+	background: var(--semantic-color-text-primary);
+	outline: 1px solid var(--semantic-color-background-canvas);
+}
+
+.mark {
+	position: absolute;
+	inset-block: -3px;
+	translate: -50%;
+}
+
+.mark:dir(rtl) {
+	translate: 50%;
+}
+
+/* What the usage is short of the time. */
+.short {
+	position: absolute;
+	inset-block: 0;
+	background: repeating-linear-gradient(-45deg, var(--semantic-color-border-warning) 0 2px, transparent 2px 5px);
+}
+
+.limit[data-ai-usage-level="out"] .short {
+	background: repeating-linear-gradient(-45deg, var(--semantic-color-border-negative) 0 2px, transparent 2px 5px);
+}
+
+.warning {
+	color: var(--semantic-color-text-secondary);
+}
+
+.limit[data-ai-usage-level="out"] .warning {
+	color: var(--semantic-color-text-negative);
+}
+
+.legend {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.sample {
+	flex: none;
+	block-size: 14px;
+}
+
+@media (forced-colors: active) {
+	.mark,
+	.sample {
+		forced-color-adjust: none;
+		background: CanvasText;
+	}
+}
+
+.limit[data-stale] {
+	opacity: 0.6;
+}
+
+.saved {
+	color: var(--semantic-color-text-secondary);
+}
+
+.saved[data-ai-usage-level="low"] {
+	color: var(--semantic-color-text-on-secondary-fill-warning);
+}
+
+.saved[data-ai-usage-level="out"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.quiet {
+	color: var(--semantic-color-text-secondary);
+}
+
+.problem {
+	color: var(--semantic-color-text-negative);
+}
+
+.foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	padding-block-start: var(--semantic-dimension-space-gap-small);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.reading svg {
+		animation: turn 1s linear infinite;
+	}
+}
+
+@keyframes turn {
+	to {
+		rotate: 1turn;
+	}
+}

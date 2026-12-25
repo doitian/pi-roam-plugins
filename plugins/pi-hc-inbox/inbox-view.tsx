@@ -4,14 +4,19 @@
 
 import type { Context } from "@earendil-works/pi-roam/v1";
 import { useAction } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InboxMarkdown } from "./markdown.tsx";
 import { QuestionsSection } from "./questions-section.tsx";
 import { ReviewPanel } from "./review-panel.tsx";
 import type { Address, Answer, HistoryEntry, LinearIssue, Message, Snapshot } from "./types.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
+/** How long a finished message takes to slide away: `hci-leave` in the CSS. */
+const LEAVE_MS = 180;
+
 type Tab = "pending" | "triage" | "done";
+/** What just happened, over the inbox rather than in a message: `about`, the message finished, may be gone by then. */
+type Notice = { readonly text: string; readonly about?: string };
 type Menu = "forward" | "linear" | undefined;
 
 type ReplyShape = {
@@ -47,6 +52,11 @@ function firstLine(title: string): string {
 		.filter((line) => line !== "");
 	if (lines.length === 0) return title;
 	return lines.length > 1 ? `${lines[0]} …` : lines[0]!;
+}
+
+/** The title of a message that is done: its notice outlives it on the screen. */
+function finishedTitle(message: Message | undefined): string | undefined {
+	return message?.status === "done" ? firstLine(message.title) : undefined;
 }
 
 function relativeTime(iso: string): string {
@@ -195,7 +205,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const mainRef = useRef<HTMLElement | null>(null);
 	const [detail, setDetail] = useState<Message | undefined>();
 	const [detailError, setDetailError] = useState<string | undefined>();
-	const [notice, setNotice] = useState<string | undefined>();
+	const [notice, setNotice] = useState<Notice | undefined>();
+	/** The finished message sliding away, then the one slid in after it. */
+	const [leaving, setLeaving] = useState<string | undefined>();
+	const [arrived, setArrived] = useState<string | undefined>();
+	const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(leaveTimer.current), []);
 	const [menu, setMenu] = useState<Menu>(undefined);
 	const [forwardTo, setForwardTo] = useState("");
 	const [forwardNote, setForwardNote] = useState("");
@@ -245,9 +260,18 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		return () => clearInterval(timer);
 	}, []);
 
-	useEffect(() => {
-		setDetail(undefined);
+	/** The message as the list has it, shown at once: only its history is still to come. */
+	const listed = useEffectEvent((id: string | undefined): Message | undefined =>
+		snap?.ok ? [...snap.pending, ...snap.triage, ...snap.done].find((entry) => entry.id === id) : undefined,
+	);
+
+	// Before the page paints, so that no message is seen under another's selection.
+	useLayoutEffect(() => {
+		setDetail(listed(selectedId));
 		setDetailError(undefined);
+	}, [selectedId]);
+
+	useEffect(() => {
 		if (selectedId === undefined) return;
 		void pollDetail();
 		const timer = setInterval(() => void pollDetail(), 2000);
@@ -265,7 +289,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 
 	useEffect(() => {
 		if (notice === undefined) return;
-		const timer = setTimeout(() => setNotice(undefined), 6000);
+		const timer = setTimeout(() => setNotice(undefined), 5000);
 		return () => clearTimeout(timer);
 	}, [notice]);
 
@@ -328,13 +352,36 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		});
 	};
 
-	/** Selects the next message in the visible list after one is finished (or returns to the list when none is left). */
-	const advanceFrom = (finished: Message) => {
+	/** Selects what the person picked, at once. */
+	const choose = (id: string | undefined) => {
+		clearTimeout(leaveTimer.current);
+		setLeaving(undefined);
+		setArrived(undefined);
+		setSelectedId(id);
+	};
+
+	/** Slides the finished message away, then the message `id` in (none: back to the list). */
+	const advanceTo = (finished: Message, id: string | undefined) => {
+		clearTimeout(leaveTimer.current);
+		setLeaving(finished.id);
+		leaveTimer.current = setTimeout(() => {
+			setLeaving(undefined);
+			setArrived(id);
+			setSelectedId(id);
+		}, LEAVE_MS);
+	};
+
+	/**
+	 * Goes to the next message in the visible list after one is finished (or returns to the list when none is left);
+	 * `false` when the person has moved to another message meanwhile, where they stay.
+	 */
+	const advanceFrom = (finished: Message): boolean => {
+		if (selectedRef.current !== finished.id) return false;
 		const index = active.findIndex((entry) => entry.id === finished.id);
 		if (index < 0) {
 			const first = active.find((entry) => entry.id !== finished.id);
-			setSelectedId(first?.id);
-			return;
+			advanceTo(finished, first?.id);
+			return true;
 		}
 		const next =
 			active.slice(index + 1).find((entry) => entry.id !== finished.id) ??
@@ -342,7 +389,8 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 				.slice(0, index)
 				.reverse()
 				.find((entry) => entry.id !== finished.id);
-		setSelectedId(next?.id);
+		advanceTo(finished, next?.id);
+		return true;
 	};
 
 	const changed = (message: Message | undefined, text: string | undefined) => {
@@ -350,13 +398,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (message !== undefined) {
 			if (message.status === "done" && tab !== "done") {
 				applyDone(message);
-				advanceFrom(message);
-				advanced = true;
+				advanced = advanceFrom(message);
 			} else if (selectedRef.current === message.id) {
 				setDetail(message);
 			}
 		}
-		if (text !== undefined) setNotice(text);
+		if (text !== undefined) setNotice({ text, about: finishedTitle(message) });
 		refreshList();
 		if (!advanced) refreshDetail();
 	};
@@ -370,13 +417,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			if (isMessage(value)) {
 				if (options.advance === true && value.status === "done" && tab !== "done") {
 					applyDone(value);
-					advanceFrom(value);
-					advanced = true;
+					advanced = advanceFrom(value);
 				} else if (selectedRef.current === value.id) {
 					setDetail(value);
 				}
 			}
-			setNotice(label);
+			setNotice({ text: label, about: isMessage(value) ? finishedTitle(value) : undefined });
 			refreshList();
 			if (!advanced) refreshDetail();
 			return value;
@@ -388,13 +434,13 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		setTab(next);
 		setSearch("");
 		if (!wide) {
-			setSelectedId(undefined);
+			choose(undefined);
 			return;
 		}
 		if (snap === undefined || !snap.ok) return;
 		const list = snap[next];
 		if (selectedId === undefined || !list.some((message) => message.id === selectedId)) {
-			setSelectedId(list[0]?.id);
+			choose(list[0]?.id);
 		}
 	};
 
@@ -466,7 +512,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (detail === undefined) return;
 		void navigator.clipboard
 			?.writeText(detail.id)
-			.then(() => setNotice("Copied message id"))
+			.then(() => setNotice({ text: "Copied message id" }))
 			.catch(() => undefined);
 	};
 
@@ -557,8 +603,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								<button
 									type="button"
 									key={message.id}
-									className={c("hci-row", selectedId === message.id && "hci-row-on")}
-									onClick={() => setSelectedId(message.id)}
+									className={c(
+										"hci-row",
+										selectedId === message.id && "hci-row-on",
+										arrived === message.id && "hci-row-arrived",
+									)}
+									onClick={() => choose(message.id)}
 								>
 									<div className={c("hci-row-title")}>{firstLine(message.title)}</div>
 									<div className={c("hci-row-meta")}>
@@ -593,7 +643,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			<main className={c("hci-main")} ref={mainRef}>
 				{selectedId !== undefined && (
 					<div className={c("hci-mobile-bar")}>
-						<button type="button" className={c("hci-back-btn")} onClick={() => setSelectedId(undefined)}>
+						<button type="button" className={c("hci-back-btn")} onClick={() => choose(undefined)}>
 							← Inbox
 						</button>
 						<span className={c("hci-mobile-bar-title")}>Message</span>
@@ -606,7 +656,15 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 						{detailError !== undefined ? <span className={c("hci-error")}>{detailError}</span> : "Loading…"}
 					</div>
 				) : (
-					<>
+					<div
+						key={detail.id}
+						className={c(
+							"hci-detail",
+							leaving === detail.id && "hci-detail-leaving",
+							arrived === detail.id && "hci-detail-arrived",
+						)}
+						inert={leaving === detail.id}
+					>
 						<div className={c("hci-detail-head")}>
 							<div className={c("hci-title-row")}>
 								<h2 className={c("hci-title")}>{detail.title}</h2>
@@ -799,7 +857,6 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								</div>
 							)}
 							{mutate.error !== undefined && <div className={c("hci-error")}>{mutate.error}</div>}
-							{notice !== undefined && <div className={c("hci-notice")}>{notice}</div>}
 						</div>
 						<div className={c("hci-detail-scroll")}>
 							{detailError !== undefined && <div className={c("hci-error")}>{detailError}</div>}
@@ -907,9 +964,17 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								<span>created {relativeTime(detail.created)}</span>
 							</div>
 						</div>
-					</>
+					</div>
 				)}
 			</main>
+			<output className={c("hci-toast-place")}>
+				{notice !== undefined && (
+					<div className={c("hci-toast")} key={`${notice.text}:${notice.about ?? ""}`}>
+						<span className={c("hci-toast-text")}>{notice.text}</span>
+						{notice.about !== undefined && <span className={c("hci-toast-about")}>{notice.about}</span>}
+					</div>
+				)}
+			</output>
 		</div>
 	);
 }
