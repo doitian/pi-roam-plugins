@@ -135,14 +135,27 @@
 }
 
 .legend {
-	display: flex;
+	display: grid;
+	grid-template-columns: auto 1fr;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-small);
+	gap: var(--semantic-dimension-space-gap-small) var(--semantic-dimension-space-gap-medium);
+	font: var(--semantic-typography-ui-primary);
+	color: var(--semantic-color-text-primary);
+}
+
+.legend .pace {
+	text-align: start;
+	white-space: nowrap;
 }
 
 .sample {
-	flex: none;
 	block-size: 14px;
+	justify-self: center;
+}
+
+.sampleBar {
+	block-size: var(--semantic-dimension-size-xx-small);
+	background: var(--semantic-color-background-fill-data-viz-100);
 }
 
 @media (forced-colors: active) {
@@ -195,7 +208,7 @@
 }
 
 .tip {
-	max-inline-size: min(20rem, 90vw);
+	max-inline-size: min(26rem, 90vw);
 }
 
 .foot {

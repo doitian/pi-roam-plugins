@@ -67,8 +67,20 @@ function Updated({ at }: { readonly at: number }) {
 				<Popover.Positioner align="start" side="top" sideOffset={4}>
 					<Popover.Popup aria-label={t("legendTitle")} className={styles.tip} initialFocus={false}>
 						<div className={styles.legend} data-ai-usage-legend="">
+							<span className={styles.sampleBar} />
+							<span>{t("legendBar")}</span>
 							<span className={styles.sample} />
-							<Text>{t("legend")}</Text>
+							<span>{t("legendLine")}</span>
+							<span className={styles.pace} data-ai-usage-pace="slow">
+								0.6× ↓
+							</span>
+							<span>{t("legendSlow")}</span>
+							<span className={styles.pace}>1.0×</span>
+							<span>{t("legendEven")}</span>
+							<span className={styles.pace} data-ai-usage-pace="use">
+								2.0× ↑
+							</span>
+							<span>{t("legendUse")}</span>
 						</div>
 					</Popover.Popup>
 				</Popover.Positioner>
