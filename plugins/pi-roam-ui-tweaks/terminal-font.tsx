@@ -50,12 +50,15 @@ const GENERIC = new Set([
 export function fontStack(setting: string): string {
 	const families = setting
 		.split(",")
-		.map((name) => name.trim().replace(/^(["'])(.*)\1$/, "$2").trim())
+		.map((name) =>
+			name
+				.trim()
+				.replace(/^(["'])(.*)\1$/, "$2")
+				.trim(),
+		)
 		.filter((name) => name !== "")
 		.map((name) =>
-			GENERIC.has(name.toLowerCase())
-				? name.toLowerCase()
-				: `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`,
+			GENERIC.has(name.toLowerCase()) ? name.toLowerCase() : `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`,
 		);
 	return [...families, "var(--semantic-font-family-code)"].join(", ");
 }
