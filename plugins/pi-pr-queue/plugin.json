@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "ian.prqueue",
+	"version": "0.1.0",
+	"title": "PR Queue",
+	"description": "A personal GitHub pull request and review dashboard with CI, Jira, and saved ignores."
+}
