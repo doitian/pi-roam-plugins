@@ -5,6 +5,7 @@ import { idOf } from "@earendil-works/pi-roam/v1";
 import { useMessages, useThing } from "@earendil-works/pi-roam/v1/web";
 import type { CodingRailRow, RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { InboxKind } from "./contract.ts";
+import { rowPressed } from "./focus.ts";
 import { messages } from "./messages.ts";
 import { c } from "./web-shared.ts";
 
@@ -25,4 +26,4 @@ export function WaitingBadge({ row }: { readonly row: RailRow }) {
 	);
 }
 
-export const INBOX_ROW: CodingRailRow = { kind: InboxKind.name, line: WaitingBadge };
+export const INBOX_ROW: CodingRailRow = { kind: InboxKind.name, line: WaitingBadge, prehold: rowPressed };

@@ -1,10 +1,12 @@
 // The questions of one message: choices, free-text "other", a note per question, saved answers from the server,
 // saving partial answers and finishing (with a confirmation when some questions are left unanswered).
 
-import { useAction } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef, useState } from "react";
+import { useAction, useCommand } from "@earendil-works/pi-roam/v1/web";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { AnswerQuestion, OpenOther, PickChoice } from "./commands.ts";
 import { InboxMarkdown } from "./markdown.tsx";
 import type { Message, Question } from "./types.ts";
+import { type Unsent, useUnsent } from "./unsent.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 /** An answer being written: an own answer (`other`) stands instead of the choices, never beside them. */
@@ -49,10 +51,12 @@ function completeAnswers(message: Message, draft: Record<string, Draft>): Answer
 export function QuestionsSection({
 	message,
 	held,
+	unsent,
 	onChanged,
 }: {
 	readonly message: Message;
 	readonly held: InboxHeld;
+	readonly unsent: Unsent;
 	readonly onChanged: (message: Message | undefined, notice: string | undefined) => void;
 }) {
 	const write = held.can.write;
@@ -79,6 +83,72 @@ export function QuestionsSection({
 			return changed ? next : current;
 		});
 	}, [serverKey]);
+
+	const open = message.status !== "done" && write !== undefined;
+	const changedHere = message.questions.some(({ id }) => {
+		const { selected, other, note } = draftOf(message, id);
+		const now = draft[id];
+		return (
+			now !== undefined &&
+			JSON.stringify([now.selected, now.other, now.note]) !== JSON.stringify([selected, other, note])
+		);
+	});
+	useUnsent(unsent, "answers", open && changedHere);
+
+	/** The question the keys act on, once one was used: where the person last answered. */
+	const [current, setCurrent] = useState<string | undefined>();
+	const questionRefs = useRef(new Map<string, HTMLDivElement>());
+	const sendRef = useRef<HTMLButtonElement | null>(null);
+	const unanswered = (from = 0) =>
+		message.questions.slice(from).find((question) => !isAnswered(draft[question.id])) ??
+		message.questions.find((question) => !isAnswered(draft[question.id]));
+	const keyed = () =>
+		message.questions.find((question) => question.id === current) ?? unanswered() ?? message.questions[0];
+	const goTo = (question: Question, selector: string) => {
+		setCurrent(question.id);
+		const element = questionRefs.current.get(question.id);
+		element?.scrollIntoView({ block: "nearest" });
+		element?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+	};
+	/** On to the next open question; with none left, to the button that sends the answers. */
+	const answerNext = () => {
+		const at = message.questions.findIndex((question) => question.id === current);
+		const now = message.questions[at];
+		const next = now !== undefined && !isAnswered(draft[now.id]) ? now : unanswered(at + 1);
+		if (next !== undefined) {
+			goTo(next, "input:checked, input");
+			return;
+		}
+		sendRef.current?.scrollIntoView({ block: "nearest" });
+		sendRef.current?.focus({ preventScroll: true });
+	};
+	const answerKey = (event: KeyboardEvent) => {
+		if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+		event.preventDefault();
+		answerNext();
+	};
+	useCommand(AnswerQuestion, open ? answerNext : undefined);
+	useCommand(
+		PickChoice,
+		open
+			? (number) => {
+					const question = keyed();
+					const choice = question?.choices?.[number - 1];
+					if (question === undefined || choice === undefined) return;
+					choose(question, choice);
+					goTo(question, `[data-choice="${number}"]`);
+				}
+			: undefined,
+	);
+	useCommand(
+		OpenOther,
+		open
+			? () => {
+					const question = keyed();
+					if (question !== undefined) goTo(question, "[data-other]");
+				}
+			: undefined,
+	);
 
 	const update = (questionId: string, patch: Partial<Draft>) => {
 		dirty.current.add(questionId);
@@ -130,7 +200,7 @@ export function QuestionsSection({
 		}
 	};
 
-	if (message.status === "done" || write === undefined) {
+	if (!open) {
 		const answered = message.questions.filter((question) => message.answers.some((a) => a.question === question.id));
 		if (answered.length === 0 && write !== undefined) return null;
 		return (
@@ -167,7 +237,14 @@ export function QuestionsSection({
 				const saved = message.answers.some((entry) => entry.question === question.id);
 				const choices = question.choices ?? [];
 				return (
-					<div className={c("hci-question")} key={question.id}>
+					<div
+						className={c("hci-question", current === question.id && "hci-question-on")}
+						key={question.id}
+						ref={(element) => {
+							if (element === null) questionRefs.current.delete(question.id);
+							else questionRefs.current.set(question.id, element);
+						}}
+					>
 						<div className={c("hci-question-head")}>
 							<span className={c("hci-q-num")}>
 								Question {index + 1}
@@ -184,7 +261,7 @@ export function QuestionsSection({
 						)}
 						{choices.length > 0 && (
 							<div className={c("hci-choices")}>
-								{choices.map((choice) => {
+								{choices.map((choice, index) => {
 									const checked = value.selected.includes(choice);
 									const recommended = question.recommended === choice;
 									return (
@@ -193,8 +270,10 @@ export function QuestionsSection({
 												type={question.multi ? "checkbox" : "radio"}
 												name={`${message.id}-${question.id}`}
 												checked={checked}
+												data-choice={index + 1}
 												onChange={() => choose(question, choice)}
 											/>
+											{index < 9 && <span className={c("hci-choice-key")}>{index + 1}</span>}
 											<span className={c("hci-choice-text")}>{choice}</span>
 											{recommended && <span className={c("hci-badge hci-badge-positive")}>Recommended</span>}
 										</label>
@@ -209,7 +288,9 @@ export function QuestionsSection({
 								</span>
 								<input
 									className={c("hci-input")}
+									data-other=""
 									value={value.other}
+									onKeyDown={answerKey}
 									onChange={(event) => writeOther(question, event.target.value)}
 									placeholder={choices.length > 0 ? "Something else…" : "Write your answer…"}
 								/>
@@ -219,6 +300,7 @@ export function QuestionsSection({
 								<input
 									className={c("hci-input")}
 									value={value.note}
+									onKeyDown={answerKey}
 									onChange={(event) => update(question.id, { note: event.target.value })}
 									placeholder="Anything to add"
 								/>
@@ -230,6 +312,7 @@ export function QuestionsSection({
 			<div className={c("hci-row-actions hci-pad-top")}>
 				{allAnswered ? (
 					<button
+						ref={sendRef}
 						type="button"
 						className={c("hci-btn hci-btn-primary")}
 						disabled={action.pending}

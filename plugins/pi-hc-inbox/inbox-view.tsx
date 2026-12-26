@@ -4,15 +4,26 @@
 // act through the server; what they answer shows at once.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { PageConnection, useAction, useEvents, useRegistry, useWatch } from "@earendil-works/pi-roam/v1/web";
+import {
+	PageConnection,
+	useAction,
+	useCommand,
+	useEvents,
+	useRegistry,
+	useWatch,
+} from "@earendil-works/pi-roam/v1/web";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as commands from "./commands.ts";
 import { withFull, withUpdate } from "./detail.ts";
+import { useFocusOnOpen } from "./focus.ts";
+import { KeysPanel } from "./keys-panel.tsx";
 import { InboxMarkdown } from "./markdown.tsx";
 import { QuestionsSection } from "./questions-section.tsx";
 import { ReviewPanel } from "./review-panel.tsx";
 import { countIn, findMessage, inTab, type Lists, messagesIn, TABS, type Tab, withMessage } from "./tabs.ts";
 import type { Address, Answer, HistoryEntry, InboxDelta, LinearIssue, Message, Snapshot } from "./types.ts";
+import { type Unsent, useUnsent } from "./unsent.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 /** How long a finished message takes to slide away: `hci-leave` in the CSS. */
@@ -246,6 +257,18 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const [forwardNote, setForwardNote] = useState("");
 	const [linearProject, setLinearProject] = useState("");
 	const [replyText, setReplyText] = useState("");
+	const [showPayload, setShowPayload] = useState(false);
+	const [showKeys, setShowKeys] = useState(false);
+	const [unsent] = useState<Unsent>(() => new Set());
+	useUnsent(unsent, "reply", replyText.trim() !== "" || forwardNote.trim() !== "");
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	useFocusOnOpen(rootRef, paneShown);
+	const listRef = useRef<HTMLDivElement | null>(null);
+	const scrollRef = useRef<HTMLDivElement | null>(null);
+	const panelRef = useRef<HTMLDivElement | null>(null);
+	const payloadRef = useRef<HTMLDetailsElement | null>(null);
+	/** Set by a key: what it opened or moved to takes the focus once drawn. */
+	const byKey = useRef(false);
 
 	useEffect(() => {
 		selectedRef.current = selectedId;
@@ -322,6 +345,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		setForwardTo("");
 		setForwardNote("");
 		setLinearProject("");
+		setShowPayload(false);
 	}, [selectedId]);
 
 	useEffect(() => {
@@ -380,6 +404,8 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	/** Slides the message that left away, then the message `id` in (none: back to the list). */
 	const advanceTo = (finished: Message, id: string | undefined) => {
 		clearTimeout(leaveTimer.current);
+		// The button pressed goes with its message: the keys stay the inbox's.
+		if (mainRef.current?.contains(document.activeElement)) rootRef.current?.focus({ preventScroll: true });
 		setLeaving(finished.id);
 		leaveTimer.current = setTimeout(() => {
 			setLeaving(undefined);
@@ -455,16 +481,24 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		}
 	};
 
+	/** Whether to leave or finish the open message, losing what is unsent there. */
+	const dropsUnsent = (what: string): boolean =>
+		unsent.size === 0 || window.confirm(`You have unsent answers, notes or a reply here. ${what} and lose them?`);
+
 	const doDone = () => {
 		if (detail === undefined || write === undefined) return;
+		const asked = unsent.size > 0;
+		if (!dropsUnsent("Mark this message done")) return;
 		const open = openQuestionCount(detail);
-		if (open > 0 && !window.confirm("This message has unanswered questions. Mark it done anyway?")) return;
+		if (!asked && open > 0 && !window.confirm("This message has unanswered questions. Mark it done anyway?")) return;
 		void act("Marked done", (ctx) => write.done({ id: detail.id, if_version: detail.version }, ctx));
 	};
 
 	const doDismiss = () => {
 		if (detail === undefined || write === undefined) return;
-		if (!window.confirm("Dismiss this message? Whoever is waiting on it will be told you dismissed it.")) {
+		const asked = unsent.size > 0;
+		if (!dropsUnsent("Dismiss this message")) return;
+		if (!asked && !window.confirm("Dismiss this message? Whoever is waiting on it will be told you dismissed it.")) {
 			return;
 		}
 		void act("Dismissed", (ctx) => write.dismiss({ id: detail.id, if_version: detail.version }, ctx));
@@ -523,6 +557,99 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			.catch(() => undefined);
 	};
 
+	/** Selects a message by a key: its row comes into view, and takes the focus from the one that had it. */
+	const selectByKey = (message: Message | undefined) => {
+		if (message === undefined || message.id === selectedId || leaving !== undefined) return;
+		if (!dropsUnsent("Go to another message")) return;
+		byKey.current = true;
+		choose(message.id);
+	};
+	useLayoutEffect(() => {
+		const list = listRef.current;
+		if (!byKey.current || list === null) return;
+		byKey.current = false;
+		const row = list.querySelector<HTMLElement>(`[data-message="${CSS.escape(selectedId ?? "")}"]`);
+		if (row === null) return;
+		const [outer, inner] = [list.getBoundingClientRect(), row.getBoundingClientRect()];
+		if (inner.top < outer.top) list.scrollTop -= outer.top - inner.top;
+		else if (inner.bottom > outer.bottom) list.scrollTop += inner.bottom - outer.bottom;
+		if (list.contains(document.activeElement)) row.focus({ preventScroll: true });
+	}, [selectedId]);
+	const at = active.findIndex((message) => message.id === selectedId);
+	const canMove = active.length > 0;
+	useCommand(commands.NextMessage, canMove ? () => selectByKey(active[at + 1]) : undefined);
+	useCommand(
+		commands.PreviousMessage,
+		canMove ? () => selectByKey(at < 0 ? active.at(-1) : active[at - 1]) : undefined,
+	);
+	useCommand(commands.FirstMessage, canMove ? () => selectByKey(active[0]) : undefined);
+	useCommand(commands.LastMessage, canMove ? () => selectByKey(active.at(-1)) : undefined);
+
+	const canAct = write !== undefined && detail !== undefined && leaving === undefined;
+	const canFinish = canAct && detail.status !== "done" && !mutate.pending;
+	useCommand(commands.Done, canFinish ? doDone : undefined);
+	useCommand(commands.Dismiss, canFinish ? doDismiss : undefined);
+	const menuByKey = (next: Menu) => {
+		byKey.current = menu !== next;
+		setMenu(menu === next ? undefined : next);
+	};
+	useCommand(commands.Forward, canAct ? () => menuByKey("forward") : undefined);
+	useCommand(commands.Linear, canAct ? () => menuByKey("linear") : undefined);
+	useLayoutEffect(() => {
+		if (!byKey.current || menu === undefined) return;
+		byKey.current = false;
+		panelRef.current?.querySelector<HTMLElement>("input")?.focus();
+	}, [menu]);
+	useCommand(
+		commands.TogglePayload,
+		detail?.payload == null
+			? undefined
+			: () => {
+					setShowPayload(!showPayload);
+					if (!showPayload) requestAnimationFrame(() => payloadRef.current?.scrollIntoView({ block: "nearest" }));
+				},
+	);
+	/** Scrolls the message by most of what shows of it: its own pane, on a phone the whole view. */
+	const scrollBy = (screens: number) => {
+		const own = scrollRef.current;
+		const scroller = own !== null && own.scrollHeight > own.clientHeight ? own : mainRef.current;
+		if (scroller !== null) scroller.scrollTop += screens * scroller.clientHeight;
+	};
+	useCommand(commands.ScrollDown, detail === undefined ? undefined : () => scrollBy(0.85));
+	useCommand(commands.ScrollUp, detail === undefined ? undefined : () => scrollBy(-0.85));
+	const tabBy = (step: 1 | -1) => {
+		const next = TABS[(TABS.findIndex((entry) => entry.tab === tab) + step + TABS.length) % TABS.length]!;
+		if (dropsUnsent("Go to another tab")) chooseTab(next.tab);
+	};
+	useCommand(commands.NextTab, () => tabBy(1));
+	useCommand(commands.PreviousTab, () => tabBy(-1));
+	useCommand(commands.ShowKeys, () => setShowKeys(!showKeys));
+
+	/** Leaves a focused control the keys it acts on itself, and lets Escape out of a field and what opened over it. */
+	const ownKeys = (event: KeyboardEvent) => {
+		if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+		const target = event.target as HTMLElement;
+		if (showKeys && event.key !== "Escape" && event.key !== "?") {
+			// The message behind the list of keys is out of their reach.
+			event.stopPropagation();
+			return;
+		}
+		if (event.key === "Escape") {
+			if (showKeys) setShowKeys(false);
+			else if (panelRef.current?.contains(target)) setMenu(undefined);
+			else if (!target.matches("input, textarea, select")) return;
+			event.preventDefault();
+			rootRef.current?.focus({ preventScroll: true });
+			return;
+		}
+		if (event.key !== "Enter" && event.key !== " ") return;
+		const control = target.closest<HTMLElement>("button, a, summary, input, select, textarea");
+		// The open message's row has nothing left to do.
+		if (control === null || control.dataset.message === selectedId) return;
+		if (event.key === "Enter" && control.matches('input[type="radio"], input[type="checkbox"]')) return;
+		event.stopPropagation();
+	};
+
 	if (read === undefined) {
 		return <div className={c("hci-root")}>This inbox is not available to you.</div>;
 	}
@@ -536,7 +663,13 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const replies = (detail?.history ?? []).filter((entry) => entry.event === "replied");
 
 	return (
-		<div className={c("hci-root", selectedId !== undefined && "hci-root-detail")}>
+		// biome-ignore lint/a11y/noStaticElementInteractions: hears the keys of the controls in it
+		<div
+			className={c("hci-root", selectedId !== undefined && "hci-root-detail")}
+			ref={rootRef}
+			tabIndex={-1}
+			onKeyDown={ownKeys}
+		>
 			<aside className={c("hci-side")}>
 				<div className={c("hci-side-head")}>
 					<div>
@@ -552,9 +685,20 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 							{health !== undefined && <span> · v{health.version}</span>}
 						</div>
 					</div>
-					<button type="button" className={c("hci-btn hci-btn-small")} onClick={refresh}>
-						Refresh
-					</button>
+					<div className={c("hci-side-actions")}>
+						<button
+							type="button"
+							className={c("hci-btn hci-btn-small hci-keys-btn")}
+							title="Keyboard shortcuts"
+							aria-label="Keyboard shortcuts"
+							onClick={() => setShowKeys(!showKeys)}
+						>
+							?
+						</button>
+						<button type="button" className={c("hci-btn hci-btn-small")} onClick={refresh}>
+							Refresh
+						</button>
+					</div>
 				</div>
 				<div className={c("hci-tabs")} role="tablist">
 					{TABS.map(({ tab: name, title }) => (
@@ -580,7 +724,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 						aria-label="Search inbox"
 					/>
 				</div>
-				<div className={c("hci-list")}>
+				<div className={c("hci-list")} ref={listRef}>
 					{snapError !== undefined && <div className={c("hci-error hci-list-error")}>{snapError}</div>}
 					{active.length === 0 ? (
 						<div className={c("hci-empty")}>
@@ -597,6 +741,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								<button
 									type="button"
 									key={message.id}
+									data-message={message.id}
 									className={c(
 										"hci-row",
 										selectedId === message.id && "hci-row-on",
@@ -739,13 +884,18 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								</button>
 							</div>
 							{menu === "forward" && (
-								<div className={c("hci-panel")}>
+								<div className={c("hci-panel")} ref={panelRef}>
 									<div className={c("hci-panel-title")}>Forward to an agent or bot</div>
 									<input
 										className={c("hci-input")}
 										list="hci-addresses"
 										value={forwardTo}
 										onChange={(event) => setForwardTo(event.target.value)}
+										onKeyDown={(event) => {
+											if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+											event.preventDefault();
+											panelRef.current?.querySelector<HTMLElement>("[data-note]")?.focus();
+										}}
 										placeholder="bot:triage or hc:t12"
 									/>
 									<datalist id="hci-addresses">
@@ -757,6 +907,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 										className={c("hci-input")}
 										value={forwardNote}
 										onChange={(event) => setForwardNote(event.target.value)}
+										data-note=""
+										onKeyDown={(event) => {
+											if (event.key !== "Enter" || event.nativeEvent.isComposing || mutate.pending) return;
+											event.preventDefault();
+											void doForward();
+										}}
 										placeholder="Optional note (appended to the delivered copy)"
 									/>
 									<div className={c("hci-row-actions")}>
@@ -779,7 +935,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								</div>
 							)}
 							{menu === "linear" && (
-								<div className={c("hci-panel")}>
+								<div className={c("hci-panel")} ref={panelRef}>
 									{detail.linear?.linked === true ? (
 										<>
 											<div className={c("hci-panel-title")}>
@@ -832,6 +988,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 												className={c("hci-input")}
 												value={linearProject}
 												onChange={(event) => setLinearProject(event.target.value)}
+												onKeyDown={(event) => {
+													if (event.key !== "Enter" || event.nativeEvent.isComposing || mutate.pending)
+														return;
+													event.preventDefault();
+													void doTrackLinear();
+												}}
 												placeholder="Project (optional; type a project not listed)"
 											/>
 											<div className={c("hci-row-actions")}>
@@ -857,7 +1019,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 							)}
 							{mutate.error !== undefined && <div className={c("hci-error")}>{mutate.error}</div>}
 						</div>
-						<div className={c("hci-detail-scroll")}>
+						<div className={c("hci-detail-scroll")} ref={scrollRef}>
 							{detailError !== undefined && <div className={c("hci-error")}>{detailError}</div>}
 							{detail.body.trim() !== "" && (
 								<div className={c("hci-md hci-body")}>
@@ -865,7 +1027,12 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 								</div>
 							)}
 							{detail.payload !== undefined && detail.payload !== null && (
-								<details className={c("hci-details")}>
+								<details
+									className={c("hci-details")}
+									ref={payloadRef}
+									open={showPayload}
+									onToggle={(event) => setShowPayload(event.currentTarget.open)}
+								>
 									<summary>Payload</summary>
 									<pre className={c("hci-payload")}>{prettyJson(detail.payload)}</pre>
 								</details>
@@ -875,11 +1042,18 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 									key={`questions:${detail.id}`}
 									message={detail}
 									held={held}
+									unsent={unsent}
 									onChanged={changed}
 								/>
 							)}
 							{(detail.status !== "done" || detail.review != null) && (
-								<ReviewPanel key={`review:${detail.id}`} message={detail} held={held} onChanged={changed} />
+								<ReviewPanel
+									key={`review:${detail.id}`}
+									message={detail}
+									held={held}
+									unsent={unsent}
+									onChanged={changed}
+								/>
 							)}
 							{replies.length > 0 && (
 								<section className={c("hci-card")}>
@@ -966,6 +1140,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 					</div>
 				)}
 			</main>
+			{showKeys && <KeysPanel onClose={() => setShowKeys(false)} />}
 			<output className={c("hci-toast-place")}>
 				{notice !== undefined && (
 					<div className={c("hci-toast")} key={`${notice.text}:${notice.about ?? ""}`}>

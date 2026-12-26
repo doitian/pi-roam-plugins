@@ -1,8 +1,10 @@
-// The inbox on the page: the kind's title and icon, its one view (the live HC Inbox UI), its row's badge, its texts.
+// The inbox on the page: the kind's title and icon, its one view (the live HC Inbox UI), its row's badge, its
+// commands and its texts.
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { InboxIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { command, InboxIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailRows } from "@earendil-works/pi-roam/v1/web/coding";
+import { LISTED } from "./commands.ts";
 import { InboxKind, InboxView } from "./contract.ts";
 import { InboxScreen } from "./inbox-view.tsx";
 import { messages } from "./messages.ts";
@@ -24,6 +26,7 @@ export default defineFacet((_host, self) => {
 			},
 		],
 	});
+	for (const each of LISTED) command(self, each);
 	self.contribute(CodingRailRows, [INBOX_ROW]);
 	self.contribute(Translations, messages.translations);
 });
