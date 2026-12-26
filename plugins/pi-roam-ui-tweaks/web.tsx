@@ -12,7 +12,7 @@ import {
 	useLinks,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
-import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
+import { preferenceSection, preferenceView } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -23,12 +23,74 @@ import {
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { TerminalsPane } from "@earendil-works/pi-roam/v1/web/terminals";
-import { messages, uiTweaksPlugin } from "./plugin.ts";
+import { CloseOnSuccess, messages, uiTweaksPlugin } from "./plugin.ts";
+import { CloseOnSuccessHold, CloseOnSuccessToggle } from "./terminal-exit.tsx";
 import { TerminalFontHold, TerminalFontSection } from "./terminal-font.tsx";
 
 const toggleWeb = plugin("pi-roam-ui-tweaks");
 const TogglePart = toggleWeb.sidePart<undefined>("bridge");
 const TERMINAL_PANE = `side:${TerminalsPane.part}`;
+
+/** The terminals plugin's marks: the pane, a terminal shown, the empty pane, New's button, nowhere to open, refused. */
+const TERMINALS_PANE = "[data-terminals-pane]";
+const TERMINAL_SHOWN = "[data-terminal]";
+const EMPTY_PANE = "[data-terminals-empty]";
+const NEW_TERMINAL = "[data-terminals-new]";
+const NOWHERE = "[data-terminals-nowhere]";
+const REFUSED = "[data-terminals-refused]";
+const CREATE_TIMEOUT_MS = 10_000;
+const CREATE_POLL_MS = 50;
+
+/** The poll a toggle left waiting for the Terminals pane to load; a new toggle stops it. */
+let stopTerminalCreate: (() => void) | undefined;
+
+/** Stops waiting for the Terminals pane's answer, if a toggle is waiting. */
+function cancelTerminalCreate(): void {
+	stopTerminalCreate?.();
+}
+
+/**
+ * Presses the empty Terminals pane's New terminal button once the pane has loaded and shows no terminal: the toggle's
+ * answer to a session without one. Waits while the pane loads and looks up where the session works and the person's
+ * access there; stops at a terminal already shown (also an ended one), where the session works nowhere, where the pane
+ * is refused, and where the person may only watch (no New button).
+ */
+function createTerminalWhenNone(area: HTMLElement | null): void {
+	cancelTerminalCreate();
+	const startedAt = Date.now();
+	const root = area ?? document;
+	const timer = window.setInterval(look, CREATE_POLL_MS);
+	const stop = () => {
+		window.clearInterval(timer);
+		if (stopTerminalCreate === stop) stopTerminalCreate = undefined;
+	};
+	function look(): void {
+		const pane = root.querySelector(TERMINALS_PANE);
+		if (pane === null) {
+			if (Date.now() - startedAt > CREATE_TIMEOUT_MS) stop();
+			return;
+		}
+		if (pane.querySelector(TERMINAL_SHOWN) !== null) return stop();
+		if (pane.querySelector(REFUSED) !== null || pane.querySelector(NOWHERE) !== null) return stop();
+		const empty = pane.querySelector(EMPTY_PANE);
+		if (empty === null) {
+			// The pane still loads its terminals, or shows a terminal the machines' answer is not drawn around yet.
+			if (Date.now() - startedAt > CREATE_TIMEOUT_MS) stop();
+			return;
+		}
+		const button = empty.querySelector<HTMLButtonElement>(NEW_TERMINAL);
+		if (button === null) return stop();
+		if (button.disabled) {
+			// Still loading where the session works.
+			if (Date.now() - startedAt > CREATE_TIMEOUT_MS) stop();
+			return;
+		}
+		stop();
+		button.click();
+	}
+	stopTerminalCreate = stop;
+	look();
+}
 
 /** The session's tabs as last drawn in its area; the commands component reads them when the command runs. */
 let currentTabs: SessionTabs | undefined;
@@ -91,8 +153,13 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 		const tabs = currentTabs;
 		if (tabs === undefined) return;
 		const terminal = tabs.views.find((view) => view.pane === TERMINAL_PANE);
-		if (terminal === undefined) side?.open(TerminalsPane);
-		else tabs.close([terminal.pane]);
+		if (terminal !== undefined) {
+			cancelTerminalCreate();
+			tabs.close([terminal.pane]);
+			return;
+		}
+		side?.open(TerminalsPane);
+		if (side !== undefined) createTerminalWhenNone(tabs.area.current);
 	});
 	const cycle = (step: 1 | -1) => {
 		if (siblings.length < 2) return;
@@ -106,7 +173,7 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 	};
 	useCommand(NextSession, () => cycle(1));
 	useCommand(PreviousSession, () => cycle(-1));
-	return null;
+	return <CloseOnSuccessHold session={session} />;
 }
 
 export default defineFacet((_host, self) => {
@@ -120,6 +187,13 @@ export default defineFacet((_host, self) => {
 		title: messages.message("terminalFont"),
 		icon: TerminalIcon,
 		component: TerminalFontSection,
+	});
+	preferenceView(self, {
+		preference: CloseOnSuccess,
+		title: messages.message("closeOnSuccess"),
+		group: messages.message("terminalsGroup"),
+		description: messages.message("closeOnSuccessHint"),
+		component: CloseOnSuccessToggle,
 	});
 	composerPart(self, { slot: "controls", part: uiTweaksPlugin.id("tabs"), component: TabsBridge });
 	self.contribute(SessionParts, [
