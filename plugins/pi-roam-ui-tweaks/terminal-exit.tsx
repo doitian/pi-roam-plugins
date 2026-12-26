@@ -6,10 +6,7 @@
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { SwitchRow, useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
-import {
-	type PreferenceControlProps,
-	usePreference,
-} from "@earendil-works/pi-roam/v1/web/preferences";
+import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useEffect, useRef } from "react";
 import { CloseOnSuccess } from "./plugin.ts";
 import { Terminals } from "./terminals-remote.ts";
@@ -54,9 +51,11 @@ export function useCloseOnSuccess(session: SessionId, enabled: boolean): void {
 			remove.click();
 			return;
 		}
-		void action.run((ctx) => held.plain.close({ terminal }, ctx)).then((result) => {
-			if (result.kind === "busy") tried.current.delete(terminal);
-		});
+		void action
+			.run((ctx) => held.plain.close({ terminal }, ctx))
+			.then((result) => {
+				if (result.kind === "busy") tried.current.delete(terminal);
+			});
 	}, [enabled, held, action]);
 }
 

@@ -2,10 +2,11 @@
 // one, and this device's terminal font (its section in the person's settings and the page hold that applies it).
 
 import { defineFacet, PI_WORKSPACE, RolePlaces, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CallSplitIcon,
-	command,
 	type Command,
+	command,
 	FolderIcon,
 	pageHold,
 	plugin,
@@ -14,9 +15,10 @@ import {
 	useHeld,
 	useLinks,
 } from "@earendil-works/pi-roam/v1/web";
-import { preferenceSection, preferenceView } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
+import { preferenceSection, preferenceView } from "@earendil-works/pi-roam/v1/web/preferences";
+import { TerminalsPane } from "@earendil-works/pi-roam/v1/web/terminals";
 import {
 	type ComposerButtonProps,
 	composerPart,
@@ -24,8 +26,6 @@ import {
 	sidePart,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
-import { TerminalsPane } from "@earendil-works/pi-roam/v1/web/terminals";
 import { ChangesPaneToken } from "@earendil-works/pi-roam/v1/web/vcs";
 import { CloseOnSuccess, messages, uiTweaksPlugin } from "./plugin.ts";
 import { CloseOnSuccessHold, CloseOnSuccessToggle } from "./terminal-exit.tsx";
@@ -76,8 +76,14 @@ function createTerminalWhenNone(area: HTMLElement | null): void {
 			if (Date.now() - startedAt > CREATE_TIMEOUT_MS) stop();
 			return;
 		}
-		if (pane.querySelector(TERMINAL_SHOWN) !== null) return stop();
-		if (pane.querySelector(REFUSED) !== null || pane.querySelector(NOWHERE) !== null) return stop();
+		if (pane.querySelector(TERMINAL_SHOWN) !== null) {
+			stop();
+			return;
+		}
+		if (pane.querySelector(REFUSED) !== null || pane.querySelector(NOWHERE) !== null) {
+			stop();
+			return;
+		}
 		const empty = pane.querySelector(EMPTY_PANE);
 		if (empty === null) {
 			// The pane still loads its terminals, or shows a terminal the machines' answer is not drawn around yet.
@@ -85,7 +91,10 @@ function createTerminalWhenNone(area: HTMLElement | null): void {
 			return;
 		}
 		const button = empty.querySelector<HTMLButtonElement>(NEW_TERMINAL);
-		if (button === null) return stop();
+		if (button === null) {
+			stop();
+			return;
+		}
 		if (button.disabled) {
 			// Still loading where the session works.
 			if (Date.now() - startedAt > CREATE_TIMEOUT_MS) stop();
@@ -194,8 +203,7 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 			at === -1
 				? sessions[step === 1 ? 0 : sessions.length - 1]
 				: sessions[(at + step + sessions.length) % sessions.length];
-		if (next !== undefined && next.session !== session)
-			links.open({ kind: "workspace", workspace: next.session });
+		if (next !== undefined && next.session !== session) links.open({ kind: "workspace", workspace: next.session });
 	};
 	useCommand(NextSession, () => cycle(1));
 	useCommand(PreviousSession, () => cycle(-1));
