@@ -1,6 +1,6 @@
 {
   "name": "pi-roam-ui-tweaks",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"

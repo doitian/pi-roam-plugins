@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0]
+
+- Next/previous session cross project boundaries: every session the person has a role in, newest activity first.
+
+## [0.5.0]
+
+- Toggle files pane and toggle changes pane commands (`pi-roam-ui-tweaks.toggle-files`, `pi-roam-ui-tweaks.toggle-changes`).
+
 ## [0.4.0]
 
 - Close terminal on success: a preference (on by default) closes a terminal when its program exits with code 0.
