@@ -2,9 +2,15 @@
 
 Adds the commands **Toggle terminal pane** (`pi-roam-ui-tweaks.toggle`), **Next session**
 (`pi-roam-ui-tweaks.next-session`) and **Previous session** (`pi-roam-ui-tweaks.previous-session`) to the Coding app.
-Toggle terminal pane closes the session area's Terminals pane if it is open, or opens it if it is not; the session
-commands cycle through the sessions directly below the current session's place, wrapping at the ends. The keys
-themselves are set in the Pi's `keybindings.json`.
+Toggle terminal pane closes the session area's Terminals pane if it is open, or opens it if it is not; when the
+session has no terminal yet, opening the pane also makes a new one there, as the pane's New terminal button does (where
+the session works and the person may use its machine). The session commands cycle through the sessions directly below
+the current session's place, wrapping at the ends. The keys themselves are set in the Pi's `keybindings.json`.
+
+## Close terminal on success
+
+**Your settings → Preferences → Terminals → Close terminal on success** (on by default) closes a terminal whose
+program exits with code 0, as Ctrl+D in its shell; a program exiting with another code stays in the list to read.
 
 ## Terminal font
 
