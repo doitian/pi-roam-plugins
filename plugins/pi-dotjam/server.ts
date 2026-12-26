@@ -1,7 +1,7 @@
 import { contribute, defineFacet, obj, str } from "@earendil-works/pi-roam/v1";
-import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { OneThing, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { BLANK, FIRST_LIGHT, paint } from "./board.ts";
-import { Board, methods, state } from "./contract.ts";
+import { Board, type BoardId, methods, state, TheBoard } from "./contract.ts";
 import { dotjam } from "./plugin.ts";
 import { Mirror } from "./sync.ts";
 
@@ -58,6 +58,11 @@ export function server(makeMirror = () => new Mirror()) {
 				};
 			},
 		});
+		host.serve(TheBoard, (_params, _principal, self) => {
+			const { thing } = self.get(OneThing, { kind: Board.name });
+			return { board: self.derive([thing], ([id]) => id as string as BoardId) };
+		});
 	});
 }
+
 export default server();
