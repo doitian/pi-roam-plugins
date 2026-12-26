@@ -1,10 +1,11 @@
-// Shared page-side types and the view's read set: the live lists; everything else comes through its ticks.
+// Shared page-side types and the view's read set: nothing, as it follows the live lists only while it shows; everything
+// comes through its ticks.
 
 import type { ThingViewProps } from "@earendil-works/pi-roam/v1/web";
 import type { InboxKind } from "./contract.ts";
 import styles from "./inbox.module.css";
 
-export const INBOX_READ = ["inbox"] as const;
+export const INBOX_READ = [] as const;
 
 export type InboxHeld = ThingViewProps<typeof InboxKind, typeof INBOX_READ>["held"];
 export type InboxRead = NonNullable<InboxHeld["can"]["read"]>;

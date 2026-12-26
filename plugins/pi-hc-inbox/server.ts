@@ -20,12 +20,13 @@ import {
 export default defineFacet((host) => {
 	serveFeed(host);
 	thingServer(host, InboxKind, {
-		// Version 2 only added members.
-		accepts: { 1: {} },
+		// Version 2 only added members; version 3 sends `inbox` on demand, which older holders get as before.
+		accepts: { 1: {}, 2: { state: { inbox: (current) => current } } },
 		implement: ({ self }) => {
 			const feed = self.get(InboxFeed, {});
 			return {
 				inbox: () => feed.inbox,
+				waiting: () => feed.waiting,
 				changed: () => feed.changed,
 				snapshot: (_args, ctx) => feed.refresh({}, ctx),
 				message: ({ id }) => getMessage(id),

@@ -1,5 +1,5 @@
 // The inbox on a real server host against a stand-in hc-inbox server: the lists live from its events, the connection made
-// again, what the inbox's row asks of the person, the configuration's changes, and nothing left running after a reload.
+// again, how many messages wait for the person, the configuration's changes, and nothing left running after a reload.
 
 import assert from "node:assert/strict";
 import fs, { type FSWatcher } from "node:fs";
@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type Reference, type ThingId, until } from "@earendil-works/pi-roam/v1";
-import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import { type KindServer, kindServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { InboxKind } from "../contract.ts";
 import { InboxFollower } from "../follower.ts";
@@ -95,6 +95,7 @@ async function holding(
 		inbox: (what: string, fits: (now: Snapshot | null) => boolean) => Promise<Snapshot | null>;
 		lists: (what: string, fits: (now: Lists) => boolean) => Promise<Lists>;
 		refresh: () => Promise<Snapshot>;
+		waiting: (wanted: number) => Promise<unknown>;
 	}) => Promise<void>,
 ) {
 	const ann = await server.person("Ann");
@@ -109,6 +110,7 @@ async function holding(
 			inbox,
 			lists: async (what, fits) => (await inbox(what, (now) => now?.ok === true && fits(now))) as Lists,
 			refresh: async () => (await ref.snapshot!({}, ctx)) as Snapshot,
+			waiting: (wanted) => until(ref.waiting!, (now) => now === wanted, within(`${wanted} waiting`, ctx)),
 		});
 	});
 }
@@ -120,16 +122,6 @@ async function eventually(what: string, holds: () => boolean | Promise<boolean>)
 		assert.ok(Date.now() < end, `waited for ${what}`);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
-}
-
-async function attention(server: KindServer<typeof InboxKind>, wanted: string) {
-	const thing = await seededThing(server);
-	await eventually(`attention ${wanted}`, () =>
-		server.host.root(async (ctx) => {
-			const [facts] = await (await ctx.get(Things, {})).factsOf({ rows: [thing] }, ctx);
-			return facts?.attention === wanted;
-		}, context),
-	);
 }
 
 const ids = (list: Message[]) => list.map(({ id }) => id);
@@ -177,34 +169,56 @@ for (const version of ["0.8.0", "0.7.0"] as const) {
 			assert.deepEqual(server.world.errors, []);
 		});
 
-		it("asks for the person while a message waits for them", async () => {
+		it("tells how many messages wait, without the lists, to who asks for that alone", async () => {
 			const server = await start(version, [message("tracked", { linear })]);
-			await holding(server, async ({ lists }) => void (await lists("the lists", () => true)));
-			await attention(server, "none");
-			hc.put(message("a"), { event: "created" });
-			await attention(server, "needs-you");
-			hc.put(message("a", { linear, version: 2 }), { event: "linear" });
-			await attention(server, "none");
-			hc.put(message("b"), { event: "created" });
-			await attention(server, "needs-you");
-			hc.put(message("b", { status: "done", version: 2 }), { event: "answered", done: true });
-			await attention(server, "none");
+			const principal = await server.person("Ann");
+			const thing = await seededThing(server);
+			// Held as the rail's badge does: `holding` follows every member.
+			const asBadge = async (fn: (ref: Ref, ctx: typeof context) => Promise<void>) =>
+				server.host.root(
+					async (ctx) => fn((await ctx.get(InboxKind.contract, { workspace: server.pi, thing })) as Ref, ctx),
+					context,
+					{ principal },
+				);
+			await asBadge(async (ref, ctx) => {
+				const waiting = (wanted: number) =>
+					until(ref.waiting!, (now) => now === wanted, within(`${wanted} waiting`, ctx));
+				await eventually("the stream", () => hc.streams.size === 1);
+				await waiting(0);
+				hc.put(message("a"), { event: "created" });
+				hc.put(message("b"), { event: "created" });
+				await waiting(2);
+				hc.put(message("a", { linear, version: 2 }), { event: "linear" });
+				await waiting(1);
+				hc.put(message("b", { status: "done", version: 2 }), { event: "answered", done: true });
+				await waiting(0);
+				hc.put(message("c"), { event: "created" });
+				await waiting(1);
+				// Nothing has followed the lists here, so none came.
+				assert.throws(() => ref.inbox!.value, /only while something follows it/);
+				await until(ref.inbox!, (now) => (now as Snapshot | null)?.ok === true, within("the lists", ctx));
+
+				await hc.stop();
+				await until(ref.inbox!, (now) => (now as Snapshot | null)?.ok === false, within("the server away", ctx));
+				assert.equal(ref.waiting!.value, 1, "what waited still does");
+			});
+			assert.deepEqual(server.world.errors, []);
 		});
 	});
 }
 
-it("drops messages deleted for good, and no longer asks for the person", async () => {
+it("drops messages deleted for good, and counts them no more", async () => {
 	const server = await start("0.8.0", [message("a"), message("b", { status: "done" })]);
-	await attention(server, "needs-you");
-	await holding(server, async ({ lists, heard }) => {
+	await holding(server, async ({ lists, heard, waiting }) => {
+		await waiting(1);
 		await eventually("the stream", () => hc.streams.size === 1);
 		hc.purge("a", "b");
 		const now = await lists("the purge", ({ pending }) => pending.length === 0);
 		assert.deepEqual([now.done, now.health.last_seq], [[], 1]);
 		await eventually("the event", () => heard.length === 1);
 		assert.deepEqual(heard, [{ kind: "purged", seq: 1, ids: ["a", "b"] }]);
+		await waiting(0);
 	});
-	await attention(server, "none");
 });
 
 it("misses nothing that happens while the lists are read", async () => {
@@ -239,15 +253,15 @@ it("goes on after the last event once the stream drops, and tells what it missed
 
 it("says that the server can't be reached, and comes back with it", async () => {
 	const server = await start("0.8.0", [message("a")], false);
-	await holding(server, async ({ inbox, lists, refresh }) => {
+	await holding(server, async ({ inbox, lists, refresh, waiting }) => {
 		const down = await inbox("the failure", (now) => now?.ok === false);
 		assert.match(down?.ok === false ? down.error : "", /cannot reach hc-inbox/);
 		await hc.listen();
 		await lists("the lists", ({ pending }) => pending.length === 1);
-		await attention(server, "needs-you");
+		await waiting(1);
 		await hc.stop();
 		await inbox("the failure again", (now) => now?.ok === false);
-		await attention(server, "needs-you");
+		await waiting(1);
 		await hc.listen();
 		const refreshed = await refresh();
 		assert.ok(refreshed.ok && refreshed.pending.length === 1, "a refresh doesn't wait for the next try");
