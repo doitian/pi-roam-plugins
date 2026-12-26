@@ -8,7 +8,7 @@ DotJam is an app of its own: open it from its tile on **Home**, or with ⌘K →
 
 On a phone, turn the device sideways or tap **Rotate** to turn the editor 90° even with portrait lock on. Tap again to return. This changes only your view, not the clock or anyone else’s board.
 
-Choose a swatch and drag, or use the arrows and Space with the board focused. Black turns a pixel off. Alt-click samples a pixel. On a small screen, **Hide colors** tucks the palette away and **Colors** brings it back. Select DotJam with the clock's dial. Updates don't steal focus from another page. “Synced” means the firmware acknowledged the last still, not that the page is currently visible. The first board starts with the rocket in [the launch card](assets/dotjam-x.png).
+Choose a swatch and drag, or use the arrows and Space with the board focused. Black turns a pixel off. Alt-click samples a pixel. Everyone with the board open sees a ring around the cell another's pointer is over, with their name on it (the page only; the clock shows no pointers). On a small screen, **Hide colors** tucks the palette away and **Colors** brings it back. Select DotJam with the clock's dial. Updates don't steal focus from another page. “Synced” means the firmware acknowledged the last still, not that the page is currently visible. The first board starts with the rocket in [the launch card](assets/dotjam-x.png).
 
 ## Setup
 
