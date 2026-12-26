@@ -34,6 +34,18 @@ an open inbox is sent that number and no lists. The follower also notices change
 the bots. It works with hc-inbox-server 0.8 and 0.7 (0.7 can't leave payloads out of what it sends, and doesn't tell of
 messages deleted for good, so there the lists are read again every 60 seconds).
 
+## Keys
+
+hc-inbox-tui's keys, for what the page has too; `?` lists them, Cmd+K finds them, and the person's or the Pi's
+`keybindings.json` changes them (`ian.hc-inbox.<command>`, `commands.ts`). They work with the inbox in focus, and a letter
+typed in a field stays the field's; Escape leaves the field.
+
+`a`/`A` next and previous tab, `j`/`k` next and previous message, `g`/`G` first and last, `Space`/`b` (or `PageDown`/`PageUp`) scroll, `Enter` next open
+question, `1`–`9` pick a choice, `o` Other, `r` review, `f` forward, `l` Linear, `p` payload, `d` done, `x` dismiss.
+
+Not taken over: `Tab` moves the focus in a page, so `a` switches tabs instead; Ctrl with `F`, `B`, `J`, `K` and `Y`
+edits text on a Mac; `c` (chat), `v` (batch selection), `Ctrl+Y` (copy a prompt) and `q` have nothing here to act on.
+
 ## Develop
 
 ```sh

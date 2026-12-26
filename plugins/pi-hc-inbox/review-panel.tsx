@@ -2,7 +2,7 @@
 // Markdown engines), a git diff, and annotations/feedback that go back to the sender as a reply (approving with notes
 // finishes the message; sending annotations leaves it pending, as the TUI does).
 
-import { useAction } from "@earendil-works/pi-roam/v1/web";
+import { useAction, useCommand } from "@earendil-works/pi-roam/v1/web";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
@@ -14,6 +14,7 @@ import {
 	useState,
 } from "react";
 import { AddedNotice, AnnotatePopup, NoteCard, type Point } from "./annotate-popup.tsx";
+import { OpenReview } from "./commands.ts";
 import { useNoteHighlights } from "./highlights.ts";
 import { locateInSource, locateRendered, wordsSelected } from "./locate.ts";
 import { InboxMarkdown } from "./markdown.tsx";
@@ -27,6 +28,7 @@ import {
 	newNoteId,
 } from "./review-format.ts";
 import type { Message, ReviewView } from "./types.ts";
+import { type Unsent, useUnsent } from "./unsent.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 type RootMode = "file" | "folder" | "document" | "diff";
@@ -79,10 +81,12 @@ function contextLine(view: ReviewView | undefined, rootMode: RootMode): string {
 export function ReviewPanel({
 	message,
 	held,
+	unsent,
 	onChanged,
 }: {
 	readonly message: Message;
 	readonly held: InboxHeld;
+	readonly unsent: Unsent;
 	readonly onChanged: (message: Message | undefined, notice: string | undefined) => void;
 }) {
 	const read = held.can.read;
@@ -296,6 +300,17 @@ export function ReviewPanel({
 		setNotes((before) => before.filter((note) => note.id !== id));
 	};
 
+	useUnsent(unsent, "review", notes.length > 0 || general.trim() !== "" || hasDraft);
+	const sectionRef = useRef<HTMLElement | null>(null);
+	const openReview = () => {
+		setOpened(true);
+		void loadReview();
+	};
+	useCommand(OpenReview, () => {
+		if (!opened) openReview();
+		sectionRef.current?.scrollIntoView({ block: "start" });
+	});
+
 	const stale = loadedVersion !== undefined && loadedVersion !== message.version;
 	const commentIncomplete = notes.some((note) => note.kind === "comment" && note.body.trim() === "");
 	const hasNotes = notes.length > 0 || general.trim() !== "";
@@ -489,7 +504,7 @@ export function ReviewPanel({
 	};
 
 	return (
-		<section className={c("hci-card hci-review")}>
+		<section className={c("hci-card hci-review")} ref={sectionRef}>
 			<div className={c("hci-card-head")}>
 				<div className={c("hci-card-title")}>
 					Review
@@ -508,14 +523,7 @@ export function ReviewPanel({
 						</button>
 					)}
 					{!opened && (
-						<button
-							type="button"
-							className={c("hci-btn hci-btn-small")}
-							onClick={() => {
-								setOpened(true);
-								void loadReview();
-							}}
-						>
+						<button type="button" className={c("hci-btn hci-btn-small")} onClick={openReview}>
 							Open review
 						</button>
 					)}

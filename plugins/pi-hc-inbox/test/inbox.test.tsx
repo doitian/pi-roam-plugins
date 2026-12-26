@@ -11,7 +11,7 @@ import type { RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { PaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { InboxKind, InboxView } from "../contract.ts";
-import { WaitingBadge } from "../rail-badge.tsx";
+import { INBOX_ROW, WaitingBadge } from "../rail-badge.tsx";
 import type { HistoryEntry, InboxDelta, Message, Snapshot } from "../types.ts";
 import inboxWeb from "../web.tsx";
 
@@ -158,7 +158,7 @@ beforeEach(async () => {
 					readPath: unused,
 				})),
 			],
-			builtIns: ["things", "transcript", "mentions", "preferences", "coding"],
+			builtIns: ["things", "transcript", "mentions", "preferences", "coding", "commands"],
 			facets: [{ name: "ian.hc-inbox", facet: inboxWeb }],
 			address: `/w/${pi}/t/${inbox}?view=${InboxView}`,
 		},
@@ -410,4 +410,187 @@ it("shows how many messages wait on its row in the rail, and nothing for none", 
 	waitingNow.set(0);
 	await waitFor(() => assert.equal(badge()?.textContent, undefined));
 	assert.deepEqual(page.errors, []);
+});
+
+/** Presses `key` where the focus is, as a keyboard does. */
+const key = (name: string, more: KeyboardEventInit = {}) => {
+	const code = /^[a-z]$/i.test(name) ? `Key${name.toUpperCase()}` : /^\d$/.test(name) ? `Digit${name}` : name;
+	return fireEvent.keyDown(document.activeElement ?? document.body, { key: name, code, ...more });
+};
+const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+/** Answers `window.confirm`, and has what it asked. */
+function confirming(answer: boolean): string[] {
+	const asked: string[] = [];
+	window.confirm = (words) => {
+		asked.push(words ?? "");
+		return answer;
+	};
+	return asked;
+}
+
+it("moves through messages and acts on them with hc-inbox-tui's keys", async () => {
+	await settled();
+	key("j");
+	await waitFor(() => assert.equal(shown(), "Second"));
+	key("G", { shiftKey: true });
+	await waitFor(() => assert.equal(shown(), "Third"));
+	key("j");
+	await settled();
+	assert.equal(shown(), "Third", "the last one has none after it");
+	key("k");
+	await waitFor(() => assert.equal(shown(), "Second"));
+	key("g");
+	await waitFor(() => assert.equal(shown(), "First"));
+
+	const tab = () => document.querySelector('[role="tab"][aria-selected="true"] span')?.textContent;
+	for (const [name, wanted] of [
+		["a", "Tracking"],
+		["a", "All"],
+		["a", "Pending"],
+		["A", "All"],
+		["a", "Pending"],
+	] as const) {
+		key(name, { shiftKey: name === "A" });
+		await waitFor(() => assert.equal(tab(), wanted));
+	}
+	await waitFor(() => assert.equal(shown(), "First"));
+
+	key("f");
+	await waitFor(() => assert.equal((document.activeElement as HTMLInputElement).placeholder, "bot:triage or hc:t12"));
+	key("d");
+	await settled();
+	assert.equal(shown(), "First", "a letter typed in a field is the field's");
+	key("Escape");
+	await waitFor(() => assert.ok(page.screen.queryByPlaceholderText("bot:triage or hc:t12") === null));
+
+	key("d");
+	await waitFor(() => assert.equal(shown(), "Second"));
+	assert.equal(toast(), "Marked doneFirst");
+	assert.deepEqual(page.errors, []);
+});
+
+it("leaves Enter and Space to a focused button, and browser shortcuts alone", async () => {
+	await settled();
+	const done = page.screen.getByRole("button", { name: "Done" });
+	done.focus();
+	assert.ok(key("Enter"), "not taken: the button is pressed by it");
+	assert.ok(key(" ", { code: "Space" }));
+	document.body.focus();
+	done.blur();
+	for (const more of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+		// Not K: with Cmd or Ctrl it is Pi's command menu.
+		for (const name of ["d", "f", "l", "p", "r", "j", "x"]) assert.ok(key(name, more), `${name} with a modifier`);
+	}
+	assert.ok(key("Tab"));
+	await settled();
+	assert.equal(shown(), "First");
+});
+
+it("answers questions from the keyboard, sending only when told", async () => {
+	window.HTMLElement.prototype.scrollIntoView = () => {};
+	const questions = [
+		{ id: "q1", prompt: "When?", choices: ["Friday", "Monday"], multi: false },
+		{ id: "q2", prompt: "Who?", choices: ["Ann", "Ben"], multi: true },
+	];
+	messages = messages.map((message) => ({ ...message, questions }));
+	press("Refresh");
+	await page.screen.findByText("When?");
+	(document.activeElement as HTMLElement | null)?.blur();
+	const checked = () =>
+		[...document.querySelectorAll<HTMLInputElement>(".hci-choice input")].map((box) => box.checked);
+	const pressed = async (name: string) => {
+		key(name);
+		await settled();
+	};
+	await pressed("2");
+	assert.deepEqual(checked(), [false, true, false, false]);
+	await pressed("1");
+	assert.deepEqual(checked(), [true, false, false, false], "still the first question");
+	await pressed("Enter");
+	await pressed("1");
+	await pressed("2");
+	assert.deepEqual(checked(), [true, false, true, true]);
+	await pressed("o");
+	assert.equal((document.activeElement as HTMLInputElement).placeholder, "Something else…");
+	fireEvent.change(document.activeElement!, { target: { value: "Cleo" } });
+	await pressed("Enter");
+	assert.equal(document.activeElement?.textContent, "Send answers & finish");
+	assert.deepEqual(answered, [], "nothing is sent before that button is pressed");
+});
+
+it("asks before a key drops what is unsent", async () => {
+	await settled();
+	const reply = page.screen.getByPlaceholderText(/Write a reply/);
+	fireEvent.change(reply, { target: { value: "Half a thought" } });
+	const asked = confirming(false);
+	for (const name of ["j", "d", "x"]) {
+		key(name);
+		await settled();
+		assert.equal(shown(), "First", name);
+	}
+	assert.equal(asked.length, 3);
+	confirming(true);
+	key("j");
+	await waitFor(() => assert.equal(shown(), "Second"));
+});
+
+it("lists its keys", async () => {
+	await settled();
+	key("?", { code: "Slash", shiftKey: true });
+	const list = await page.screen.findByRole("dialog", { name: "Keys" });
+	assert.match(list.textContent ?? "", /Next messageJ/);
+	assert.match(list.textContent ?? "", /Pick a numbered choice1 – 9/);
+	key("d");
+	await settled();
+	assert.equal(shown(), "First", "nothing happens behind the list");
+	key("Escape");
+	await waitFor(() => assert.ok(page.screen.queryByRole("dialog", { name: "Keys" }) === null));
+	assert.deepEqual(page.errors, []);
+});
+
+it("takes the keyboard when opened from the rail, not from a field", async () => {
+	await settled();
+	const root = () => document.querySelector<HTMLElement>(".hci-root")!;
+	const outside = (tag: "a" | "input") => {
+		const element = document.createElement(tag);
+		if (element instanceof window.HTMLAnchorElement) element.href = "#";
+		document.body.append(element);
+		element.focus();
+		assert.ok(document.activeElement === element);
+		return element;
+	};
+	const inView = (value: boolean) =>
+		page.render(
+			<PaneShown value={value}>
+				<Page />
+			</PaneShown>,
+		);
+	inView(false);
+	await settled();
+	await waitFor(() => assert.ok(root() !== null));
+	const link = outside("a");
+	inView(true);
+	await waitFor(() => assert.ok(document.activeElement === root()));
+	await waitFor(() => assert.equal(shown(), "First"));
+	key("j");
+	await waitFor(() => assert.equal(shown(), "Second"));
+
+	// Its row clicked again while it shows.
+	link.focus();
+	INBOX_ROW.prehold!({} as RailRow, (() => {}) as never);
+	fireEvent.click(link);
+	await waitFor(() => assert.ok(document.activeElement === root()));
+
+	inView(false);
+	await settled();
+	const field = outside("input");
+	inView(true);
+	await settled();
+	assert.ok(document.activeElement === field, "typing elsewhere goes on");
+	// Pressed, then let go elsewhere: the next click is in the field.
+	INBOX_ROW.prehold!({} as RailRow, (() => {}) as never);
+	fireEvent.click(field);
+	await settled();
+	assert.ok(document.activeElement === field);
+	for (const element of [link, field]) element.remove();
 });

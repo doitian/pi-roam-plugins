@@ -4,6 +4,9 @@
 
 ### Added
 
+- hc-inbox-tui's keys for what the page has too: move, scroll, answer, review, forward, Linear, payload, done and
+  dismiss; `?` lists them. The inbox takes the keyboard when it is
+  opened from the rail. A key that would drop unsent answers, notes or a reply asks first, as Done and Dismiss do.
 - The inbox's row in the coding app's rail shows how many messages wait for you, also while the inbox isn't open.
 - A live HC Inbox view for hc-inbox: pending/triage/done lists, message detail, questions, replies, forwarding, Linear
   tracking, and reviews.

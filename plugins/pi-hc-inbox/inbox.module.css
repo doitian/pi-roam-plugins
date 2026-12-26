@@ -32,6 +32,8 @@
 		sans-serif;
 	text-align: left;
 	-webkit-tap-highlight-color: transparent;
+	/* It takes the focus for its keys, not as a control. */
+	outline: none;
 }
 .hci-root *,
 .hci-root *::before,
@@ -1523,6 +1525,78 @@
 		min-height: 30px;
 		padding: 4px 11px;
 		font-size: 12px;
+	}
+}
+
+.hci-side-actions {
+	display: flex;
+	gap: 6px;
+}
+.hci-choice-key {
+	flex: none;
+	min-width: 1.2em;
+	color: var(--hci-muted);
+	font-size: 0.85em;
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+}
+/* The question the keys act on. */
+.hci-question-on .hci-q-num {
+	color: var(--hci-accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+/* The inbox's keys, over it. */
+.hci-keys {
+	position: absolute;
+	inset: 50% auto auto 50%;
+	z-index: 30;
+	box-sizing: border-box;
+	width: min(420px, calc(100% - 24px));
+	max-height: calc(100% - 24px);
+	overflow: auto;
+	padding: 14px 16px;
+	border: 1px solid var(--hci-border);
+	border-radius: 12px;
+	background: var(--hci-card);
+	box-shadow: 0 10px 36px rgba(0, 0, 0, 0.28);
+	transform: translate(-50%, -50%);
+}
+.hci-keys-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.hci-keys-list {
+	margin: 8px 0 0;
+}
+.hci-key-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 4px 0;
+	font-size: 13px;
+}
+.hci-key-row dd {
+	margin: 0;
+}
+.hci-kbd {
+	display: inline-block;
+	min-width: 20px;
+	padding: 1px 6px;
+	border: 1px solid var(--hci-border);
+	border-radius: 5px;
+	background: var(--hci-panel);
+	font: inherit;
+	font-size: 12px;
+	text-align: center;
+}
+/* Nothing to press on a touch screen. */
+@media (hover: none) {
+	.hci-keys-btn,
+	.hci-choice-key {
+		display: none;
 	}
 }
 
