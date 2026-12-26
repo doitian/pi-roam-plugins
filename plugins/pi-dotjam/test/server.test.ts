@@ -64,6 +64,33 @@ it("merges two painters, mirrors their work, and denies writes to spectators", a
 	}
 });
 
+it("gives a session's agent draw on a board but keeps clear people-only", async () => {
+	const k = await kindServer(
+		{
+			name: dotjam.name,
+			root: fileURLToPath(new URL("../", import.meta.url)),
+			server: server(() => new Mirror(async () => {})),
+		},
+		Board,
+		context,
+	);
+	try {
+		const session = ids.session("s1");
+		const workspace = await k.workspace(session);
+		const board = await k.thingIn(workspace);
+		const agent = { kind: "worker", session } as const;
+		const ticks = await k.granted(agent, workspace, board);
+		assert.ok(ticks.includes("paint"));
+		assert.ok(!ticks.includes("clear"));
+		await k.holding(agent, workspace, board, async (ref) => {
+			assert.equal(typeof ref.paint, "function");
+			assert.equal(ref.clear, undefined);
+		});
+	} finally {
+		await k.close();
+	}
+});
+
 it("lists who has the board open to its readers only", async () => {
 	const k = await kindServer(
 		{

@@ -31,13 +31,13 @@ export const messages = dotjam.messages({
 /** The app that draws the board: DotJam's one screen, opened from Home or Switch app. */
 export const DotJamApp = dotjam.app("app");
 export const state = { pixels: str({ min: SIZE, max: SIZE }), status: str() };
+export const PaintFields = {
+	cells: arr(int({ min: 0, max: SIZE - 1 }), { min: 1, max: SIZE }),
+	color: int({ min: 0, max: COLORS.length - 1 }),
+};
+export const PaintArgs = obj(PaintFields);
 export const methods = {
-	paint: method(
-		obj({
-			cells: arr(int({ min: 0, max: SIZE - 1 }), { min: 1, max: SIZE }),
-			color: int({ min: 0, max: COLORS.length - 1 }),
-		}),
-	),
+	paint: method(PaintArgs),
 	clear: method(),
 };
 export const Board = dotjam.thing("board", {
@@ -47,7 +47,7 @@ export const Board = dotjam.thing("board", {
 	methods,
 	ticks: {
 		read: { label: messages.message("read"), gives: ["pixels", "status"], atLeast: viewer },
-		draw: { label: messages.message("draw"), for: "people", gives: ["read", "paint"], atLeast: participant },
+		draw: { label: messages.message("draw"), gives: ["read", "paint"], atLeast: participant },
 		reset: { label: messages.message("clear"), for: "people", gives: ["draw", "clear"] },
 	},
 });
