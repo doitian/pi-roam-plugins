@@ -1,0 +1,64 @@
+{
+  // mod+; is Pi's layout lead: Cmd+; on a Mac, Ctrl+; elsewhere.
+  // The second key follows ~/.tmux.conf where Pi has an equivalent.
+  "pi.coding.new-session": {
+    "add": ["mod+; enter", "mod+; c", "mod+; shift+c"]
+  },
+  "pi.sessions.switch": {
+    "add": ["mod+; s", "mod+; shift+s", "mod+; shift+w"]
+  },
+  "pi.sessions.rename": {
+    "add": ["mod+; shift+p"]
+  },
+  "pi.sessions.archive": {
+    "add": ["mod+; shift+x"]
+  },
+  "pi.chrome.switch-app": {
+    "add": ["mod+; a", "mod+shift+a"]
+  },
+  "pi.layout.focus-left": {
+    "add": ["mod+; h"]
+  },
+  "pi.layout.focus-down": {
+    "add": ["mod+; j"]
+  },
+  "pi.layout.focus-up": {
+    "add": ["mod+; k"]
+  },
+  "pi.layout.focus-right": {
+    "add": ["mod+; l"]
+  },
+  "pi.layout.previous-tab": {
+    "add": ["mod+; p"]
+  },
+  "pi.layout.next-tab": {
+    "add": ["mod+; n"]
+  },
+  "pi.layout.split-right": {
+    "add": ["mod+; v"]
+  },
+  "pi.layout.split-down": {
+    "add": ["mod+; shift+v"]
+  },
+  "pi.layout.close": {
+    "add": ["mod+; x"]
+  },
+  "pi-roam-ui-tweaks.toggle": {
+    "add": ["ctrl+`"]
+  },
+  "pi-roam-ui-tweaks.next-session": {
+    "add": ["mod+; shift+j"]
+  },
+  "pi-roam-ui-tweaks.previous-session": {
+    "add": ["mod+; shift+k"]
+  },
+  "pi.providers.change-model": {
+    "add": ["mod+; m"]
+  },
+  "pi-roam-ui-tweaks.toggle-files": {
+    "add": ["mod+; f"]
+  },
+  "pi-roam-ui-tweaks.toggle-changes": {
+    "add": ["mod+; g"]
+  }
+}
