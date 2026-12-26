@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
-import { kindServer, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	BACKGROUND_CONTEXT as context,
+	createHost,
+	memoryLinkPair,
+	type PersonId,
+	type PiRoamPrincipal,
+	ThingPlace,
+	until,
+} from "@earendil-works/pi-roam/v1";
+import { callerKey } from "@earendil-works/pi-roam/v1/server";
+import { ids, kindServer, refused, within } from "@earendil-works/pi-roam/v1/testing";
 import { FIRST_LIGHT } from "../board.ts";
-import { Board } from "../contract.ts";
+import { Board, TheBoard } from "../contract.ts";
 import { dotjam } from "../plugin.ts";
 import { server } from "../server.ts";
 import { Mirror } from "../sync.ts";
@@ -50,6 +59,48 @@ it("merges two painters, mirrors their work, and denies writes to spectators", a
 				within("sent", ctx),
 			);
 		});
+	} finally {
+		await k.close();
+	}
+});
+
+it("lets a guest of the board alone find it from the app", async () => {
+	const k = await kindServer(
+		{
+			name: dotjam.name,
+			root: fileURLToPath(new URL("../", import.meta.url)),
+			server: server(() => new Mirror(async () => {})),
+		},
+		Board,
+		context,
+	);
+	try {
+		// Someone with a role elsewhere, and in Pi on the board only, as an invite to it gives.
+		const elsewhere = await k.workspace(ids.session("s1"));
+		const guest = await k.person("Guest", elsewhere),
+			other = await k.person("Other", elsewhere);
+		const open = async (who: { readonly person: PersonId; readonly name: string }) => {
+			const page = createHost<PiRoamPrincipal>({ principalKey: callerKey, onError: () => {} });
+			const [toServer, fromPage] = memoryLinkPair();
+			k.host.accept(fromPage, { principal: { kind: "person", person: who.person, name: who.name } }, context);
+			page.connect(toServer, { principal: { kind: "server" } }, context);
+			await page.load([], context);
+			return page;
+		};
+		const a = await open(guest),
+			b = await open(other);
+		try {
+			const the = await a.get(TheBoard, {}, context);
+			const board = await until(the.board, (id) => id !== "", within("the seeded board", context));
+			await k.role(k.pi, board, { kind: "person", person: guest.person }, "participant");
+			const place = await a.get(ThingPlace, { thing: board }, context);
+			assert.equal(place.workspace.value, k.pi);
+			const held = await a.get(Board.contract, { workspace: place.workspace.value, thing: board }, context);
+			assert.equal(typeof held.paint, "function");
+			await refused(b.get(ThingPlace, { thing: board }, context));
+		} finally {
+			for (const page of [a, b]) await page.close(context);
+		}
 	} finally {
 		await k.close();
 	}

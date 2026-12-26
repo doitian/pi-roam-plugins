@@ -1,17 +1,60 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import {
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as context,
+	deny,
+	type FacetHost,
+	type PiRoamPrincipal,
+	ThingPlace,
+} from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import {
+	pageStandIns,
+	type StandIn,
+	type StandInValue,
+	standIn,
+	standInValue,
+} from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { BLANK, paint } from "../board.ts";
-import { Board, view } from "../contract.ts";
+import { Board, DotJamApp, TheBoard } from "../contract.ts";
 import web from "../web.tsx";
 
 function Page() {
 	return <PageView current page={usePageView()} />;
 }
+
+/** A board with its pixels and clock status, standing in for the server. */
+function boardStandIns(pixels: StandInValue<string>, status: StandInValue<string>, letIn = true): StandIn[] {
+	return [
+		standIn(Board, ({ self }) => ({
+			pixels: () => pixels.watch(self),
+			status: () => status.watch(self),
+			paint: async (patch) => {
+				pixels.set(paint(pixels.value, patch));
+				return null;
+			},
+			clear: async () => {
+				pixels.set(BLANK);
+				return null;
+			},
+		})),
+		{
+			serve: (host: FacetHost<PiRoamPrincipal>) =>
+				void host.serve(TheBoard, () => ({ board: constant(ids.thing("dotjam", Board)) })),
+		},
+		{
+			serve: (host: FacetHost<PiRoamPrincipal>) =>
+				void host.serve(ThingPlace, () => ({ workspace: constant(ids.workspace("pi")) }), {
+					admit: () => constant(letIn ? allow({}) : deny("not let in")),
+				}),
+		},
+	];
+}
+
 it("paints and erases, requires confirmation for reset and tracks permissions", async () => {
 	const pi = ids.workspace("pi"),
 		board = ids.thing("dotjam", Board);
@@ -25,29 +68,19 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 				name: "Global",
 				things: [{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw", "reset"] }],
 			},
-			serve: [
-				standIn(Board, ({ self }) => ({
-					pixels: () => pixels.watch(self),
-					status: () => status.watch(self),
-					paint: async (patch) => {
-						pixels.set(paint(pixels.value, patch));
-						return null;
-					},
-					clear: async () => {
-						pixels.set(BLANK);
-						return null;
-					},
-				})),
-			],
-			builtIns: ["things", "transcript", "mentions", "preferences"],
+			serve: boardStandIns(pixels, status),
+			builtIns: ["things", "home", "transcript", "mentions", "preferences"],
 			facets: [{ name: "dotjam", facet: web }],
-			address: `/w/${pi}/t/${board}?view=${view}`,
+			address: `/?app=${DotJamApp}`,
 		},
 		context,
 	);
 	try {
 		page.render(<Page />);
 		const surface = await page.screen.findByRole("button", { name: /52 by 16/ });
+		// An Admin shares it from here: the board's Settings face.
+		const share = page.screen.getByRole("link", { name: "Share" }).getAttribute("href") ?? "";
+		assert.ok(share.includes(board) && share.includes("settings"), share);
 		surface.focus();
 		await page.user.keyboard("{ArrowRight} ");
 		await waitFor(() => assert.equal(pixels.value[1], "9"));
@@ -57,6 +90,15 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 		await page.user.keyboard(" ");
 		await waitFor(() => assert.equal(pixels.value, BLANK));
 		await page.user.click(page.screen.getByRole("button", { name: "#ff4855" }));
+		// The colors fold away on a small screen and come back.
+		const hide = page.screen.getByRole("button", { name: "Hide colors" });
+		assert.equal(hide.getAttribute("aria-expanded"), "true");
+		await page.user.click(hide);
+		assert.ok(page.screen.queryByRole("button", { name: "#ff4855" }) === null);
+		const show = page.screen.getByRole("button", { name: "Colors" });
+		assert.equal(show.getAttribute("aria-expanded"), "false");
+		await page.user.click(show);
+		assert.ok(page.screen.queryByRole("button", { name: "#ff4855" }) !== null);
 		surface.focus();
 		await page.user.keyboard(" ");
 		await page.user.click(page.screen.getByRole("button", { name: "Clear…" }));
@@ -91,8 +133,64 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 		assert.equal(rotate.getAttribute("aria-pressed"), "false");
 		page.behavior.setTicks(board, ["read"]);
 		await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "Eraser" }) === null));
+		assert.ok(page.screen.queryByRole("link", { name: "Share" }) === null);
 		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);
+	}
+});
+
+it("says so to someone the board isn't shared with, and links into the app from the board's settings", async () => {
+	const pi = ids.workspace("pi"),
+		board = ids.thing("dotjam", Board);
+	const tree = { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Global" };
+	const start = (
+		things: { thing: typeof board; kind: typeof Board.name; name: string; ticks: string[] }[],
+		address: string,
+	) =>
+		pageStandIns(
+			{
+				tree: { ...tree, things },
+				serve: boardStandIns(standInValue(BLANK), standInValue("Synced"), things.length > 0),
+				builtIns: ["things", "home", "transcript", "mentions", "preferences"],
+				facets: [{ name: "dotjam", facet: web }],
+				address,
+			},
+			context,
+		);
+	const outside = await start([], `/?app=${DotJamApp}`);
+	try {
+		outside.render(<Page />);
+		await outside.screen.findByText("DotJam isn't shared with you.");
+		assert.deepEqual(outside.errors, []);
+	} finally {
+		await outside.close(context);
+	}
+	// An Admin stays to share it, with the way into the app; a guest's link, old ones too, leads straight to the board.
+	const admin = await start(
+		[{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw", "reset"] }],
+		`/w/${pi}/t/${board}`,
+	);
+	try {
+		admin.render(<Page />);
+		const open = await admin.screen.findByRole("link", { name: "Open DotJam" });
+		assert.equal(open.getAttribute("href"), `/?app=${DotJamApp}`);
+		assert.deepEqual(admin.errors, []);
+	} finally {
+		await admin.close(context);
+	}
+	for (const old of ["", "?view=ian.dotjam.board"]) {
+		const guest = await start(
+			[{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw"] }],
+			`/w/${pi}/t/${board}${old}`,
+		);
+		try {
+			guest.render(<Page />);
+			await guest.screen.findByRole("button", { name: /52 by 16/ });
+			assert.equal(guest.history.url, `/?app=${DotJamApp}`);
+			assert.deepEqual(guest.errors, []);
+		} finally {
+			await guest.close(context);
+		}
 	}
 });

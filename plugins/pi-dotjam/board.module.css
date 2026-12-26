@@ -1,5 +1,6 @@
 .page {
 	flex: 1;
+	block-size: 100%;
 	position: relative;
 	overflow: hidden;
 	min-inline-size: 0;
@@ -81,6 +82,7 @@
 }
 .surface {
 	display: block;
+	position: relative;
 	box-sizing: border-box;
 	width: 100%;
 	aspect-ratio: 52 / 16;
@@ -129,6 +131,29 @@
 .control {
 	cursor: pointer;
 }
+a.control {
+	display: inline-flex;
+	align-items: center;
+	box-sizing: border-box;
+	text-decoration: none;
+}
+.studio a:focus-visible {
+	outline: 3px solid #384af0;
+	outline-offset: 4px;
+}
+/* What the app says while there is no board to draw. */
+.notice {
+	block-size: 100%;
+	display: grid;
+	place-content: center;
+	padding: 24px;
+	text-align: center;
+}
+/* The way into the app from the board's Settings: in Pi's own look. */
+.open {
+	color: var(--semantic-color-text-link);
+	font: var(--semantic-typography-ui-label);
+}
 .control:hover {
 	background: #ffad97;
 }
@@ -145,6 +170,10 @@
 .header .control[aria-pressed="true"] {
 	background: #ffad97;
 }
+/* The palette's toggle shows on small screens only: on a wide one the colors stay in view. */
+.paletteToggle {
+	display: none;
+}
 @container (width > 860px) {
 	.palette {
 		grid-template-columns: repeat(24, 1fr);
@@ -154,6 +183,9 @@
 	.palette {
 		grid-template-columns: repeat(8, 1fr);
 		gap: 10px;
+	}
+	.paletteToggle {
+		display: inline-block;
 	}
 	.studio {
 		font-size: 12px;
