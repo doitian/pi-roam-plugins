@@ -23,3 +23,16 @@ await tools.pi__control__plugins__install({ source: "/absolute/path/to/pi-roam-p
 ```
 
 Edits in `plugins/` are the source of truth; apply them with `pi__control__plugins__apply({})`.
+
+## Keyboard shortcuts
+
+`keybindings.json` holds Ian's custom shortcuts. Link it into a Pi server's config folder with:
+
+```sh
+scripts/apply-keybindings.sh [server-name]
+```
+
+The server name defaults to `$PI_SERVER_NAME`, then `default`, and the file lands at
+`~/.config/pi/server/<server-name>/keybindings.json` (override the root with `$PI_CONFIG_ROOT`). An existing
+`keybindings.json` is backed up first. Pi reads the file live, so later edits to the repo's `keybindings.json` apply
+without rerunning the script.
