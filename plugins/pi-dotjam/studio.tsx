@@ -1,8 +1,28 @@
-import { ErrorLine, type Held, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { BACKGROUND_CONTEXT, type PersonId, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	ErrorLine,
+	type Held,
+	type PlainAccess,
+	useAction,
+	useEvents,
+	useHeld,
+	useMe,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
+import {
+	type CSSProperties,
+	memo,
+	type PointerEvent,
+	startTransition,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import c from "./board.module.css";
 import { COLORS, HEIGHT, line, type Patch, paint, WIDTH } from "./board.ts";
-import { type Board, messages } from "./contract.ts";
+import { type Board, type BoardId, BoardPresence, messages, type PresentPerson } from "./contract.ts";
+import { pointerSender, whenIdle } from "./pointer.ts";
 
 function cellAt(event: PointerEvent<HTMLButtonElement>, rotated: boolean) {
 	const box = event.currentTarget.getBoundingClientRect();
@@ -14,8 +34,22 @@ function cellAt(event: PointerEvent<HTMLButtonElement>, rotated: boolean) {
 	return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT ? y * WIDTH + x : undefined;
 }
 
-// Group the LEDs into one SVG path per ink, not 832 individual React elements.
-function Matrix({ pixels, hover }: { pixels: string; hover?: number }) {
+/** The colours others' pointers get on the board: bright inks, apart from each other on the dark panel. */
+const CURSOR_COLORS = ["#ff4855", "#ffd33e", "#54ecff", "#c2f458", "#ff65b4", "#c695ff", "#ff823e", "#63ffb4"];
+
+/** The pointer colour of a person: their id picks one, the same on everyone's page. */
+function cursorColor(person: PersonId) {
+	let hash = 0;
+	for (const char of person) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+	return CURSOR_COLORS[hash % CURSOR_COLORS.length]!;
+}
+
+/** Moves a one-cell overlay onto `cell`: percentages of its own size, so a move is a transform, with no layout. */
+const onCell = (cell: number) => `translate(${(cell % WIDTH) * 100}%, ${Math.floor(cell / WIDTH) * 100}%)`;
+
+// Group the LEDs into one SVG path per ink, not 832 individual React elements. A memo of the pixels alone: a pointer
+// moving, anyone's, never rebuilds it.
+const Matrix = memo(function Matrix({ pixels }: { readonly pixels: string }) {
 	const paths = COLORS.map(() => "");
 	for (let i = 0; i < pixels.length; i++)
 		paths[Number.parseInt(pixels[i]!, 36)] += `M${i % WIDTH} ${Math.floor(i / WIDTH)}h.88v.88h-.88Z`;
@@ -24,33 +58,96 @@ function Matrix({ pixels, hover }: { pixels: string; hover?: number }) {
 			<g transform="translate(.06 .06)">
 				{paths.map((d, i) => d && <path key={COLORS[i]} d={d} fill={i === 0 ? "#242336" : COLORS[i]} />)}
 			</g>
-			{hover !== undefined && (
-				<rect
-					x={hover % WIDTH}
-					y={Math.floor(hover / WIDTH)}
-					width={1}
-					height={1}
-					fill="none"
-					stroke="white"
-					strokeWidth={0.11}
-				/>
-			)}
 		</svg>
 	);
-}
-/** The board's whole screen: what the app draws once it holds the board. */
+});
+
+const NOBODY: readonly PresentPerson[] = [];
+
+/**
+ * The others' pointers on the board, in a component of their own: their moves render these few markers, never the
+ * board. Best effort: moves are gathered, however many people move, and drawn when the browser is idle, in a render
+ * the person's own input interrupts; while the page is busy they wait, and only the last cells are drawn.
+ */
+const Cursors = memo(function Cursors({
+	viewer,
+	here,
+	me,
+}: {
+	readonly viewer: PlainAccess<typeof BoardPresence> | undefined;
+	readonly here: readonly PresentPerson[];
+	readonly me: PersonId | undefined;
+}) {
+	const latest = useRef(new Map<PersonId, number>());
+	const cancel = useRef<() => void>(undefined);
+	const [cells, setCells] = useState<ReadonlyMap<PersonId, number>>(new Map());
+	useEvents(viewer?.cursor, ({ value: { who, cell } }) => {
+		if (who === me || (latest.current.get(who) ?? null) === cell) return;
+		if (cell === null) latest.current.delete(who);
+		else latest.current.set(who, cell);
+		cancel.current ??= whenIdle(() => {
+			cancel.current = undefined;
+			startTransition(() => setCells(new Map(latest.current)));
+		});
+	});
+	// Someone who left takes their pointer with them, so it isn't there when they come back.
+	useEffect(() => {
+		const present = new Set(here.map((one) => one.person));
+		for (const person of latest.current.keys()) if (!present.has(person)) latest.current.delete(person);
+		setCells(new Map(latest.current));
+	}, [here]);
+	useEffect(
+		() => () => {
+			cancel.current?.();
+			cancel.current = undefined;
+		},
+		[],
+	);
+	return here.map(({ person, name }) => {
+		const cell = cells.get(person);
+		if (cell === undefined || person === me) return null;
+		return (
+			<span
+				key={person}
+				aria-hidden="true"
+				className={c.cursor}
+				data-dotjam-cursor={person}
+				style={{ "--cursor-color": cursorColor(person), transform: onCell(cell) } as CSSProperties}
+			>
+				<span className={c.cursorName}>{name}</span>
+			</span>
+		);
+	});
+});
+
+/** The board's whole screen: what the app draws once it holds board `thing`. */
 export function Studio({
+	workspace,
+	thing,
 	held,
 	shareHref,
 }: {
+	readonly workspace: WorkspaceId;
+	readonly thing: BoardId;
 	readonly held: Held<typeof Board.contract, readonly ["pixels", "status"]>;
 	/** Where the board is shared, for a reader who may; none for anyone else. */
 	readonly shareHref: string | undefined;
 }) {
 	const { t } = useMessages(messages);
+	const me = useMe();
 	const { pixels, status } = held.data;
 	const { draw, reset } = held.can;
 	const action = useAction(held);
+	// Holding the presence is being here: the people with the board open, this view among them, and their pointers.
+	const presence = useHeld(BoardPresence, { workspace, board: thing }, ["here"]);
+	const here = presence.kind === "ready" ? presence.held.data.here : NOBODY;
+	const viewer = presence.kind === "ready" ? presence.held.plain : undefined;
+	const myPerson = me?.kind === "person" ? me.person : undefined;
+	const pointer = useMemo(
+		() => viewer && pointerSender((cell) => viewer.point({ cell }, BACKGROUND_CONTEXT)),
+		[viewer],
+	);
+	useEffect(() => () => pointer?.stop(), [pointer]);
 	const [ink, setInk] = useState(9);
 	const [hover, setHover] = useState<number>();
 	const [rotated, setRotated] = useState(false);
@@ -86,11 +183,12 @@ export function Studio({
 			setPreview([...pending]);
 		}
 	}
-	const shown = preview.reduce(paint, pixels);
+	const shown = useMemo(() => preview.reduce(paint, pixels), [preview, pixels]);
 	function down(e: PointerEvent<HTMLButtonElement>) {
 		if (!draw || stroke.current || e.button !== 0) return;
 		const cell = cellAt(e, rotated);
 		if (cell === undefined) return;
+		pointer?.point(cell ?? null);
 		if (e.altKey) {
 			setInk(Number.parseInt(shown[cell]!, 36));
 			return;
@@ -103,6 +201,7 @@ export function Studio({
 	function move(e: PointerEvent<HTMLButtonElement>) {
 		const cell = cellAt(e, rotated);
 		setHover(cell);
+		pointer?.point(cell ?? null);
 		const active = stroke.current;
 		if (!active || active.id !== e.pointerId || cell === active.cell) return;
 		if (cell !== undefined)
@@ -149,7 +248,10 @@ export function Studio({
 							aria-label="52 by 16 shared pixel board. Arrow keys move, Space paints."
 							onPointerDown={down}
 							onPointerMove={move}
-							onPointerLeave={() => setHover(undefined)}
+							onPointerLeave={() => {
+								setHover(undefined);
+								pointer?.point(null);
+							}}
 							onPointerUp={(e) => {
 								move(e);
 								stop(e);
@@ -184,7 +286,11 @@ export function Studio({
 								e.preventDefault();
 							}}
 						>
-							<Matrix pixels={shown} hover={hover} />
+							<Matrix pixels={shown} />
+							{hover !== undefined && (
+								<span aria-hidden="true" className={c.hover} style={{ transform: onCell(hover) }} />
+							)}
+							<Cursors viewer={viewer} here={here} me={myPerson} />
 						</button>
 					</div>
 					{draw ? (

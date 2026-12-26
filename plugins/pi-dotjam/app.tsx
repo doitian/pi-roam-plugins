@@ -55,6 +55,8 @@ export function DotJam() {
 	const { workspace, thing } = at;
 	return (
 		<Studio
+			workspace={workspace}
+			thing={thing}
 			held={hold.held}
 			// Sharing is an Admin's, as clearing is.
 			shareHref={hold.held.can.reset && links.href({ kind: "thing", workspace, thing }, { kind: "settings" })}

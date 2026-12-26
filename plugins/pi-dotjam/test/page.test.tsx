@@ -6,6 +6,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	deny,
 	type FacetHost,
+	type PersonId,
 	type PiRoamPrincipal,
 	ThingPlace,
 } from "@earendil-works/pi-roam/v1";
@@ -19,16 +20,51 @@ import {
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
-import { BLANK, paint } from "../board.ts";
-import { Board, DotJamApp, TheBoard } from "../contract.ts";
+import { BLANK, paint, WIDTH } from "../board.ts";
+import { Board, BoardPresence, type Cursor, DotJamApp, TheBoard } from "../contract.ts";
 import web from "../web.tsx";
 
 function Page() {
 	return <PageView current page={usePageView()} />;
 }
 
-/** A board with its pixels and clock status, standing in for the server. */
-function boardStandIns(pixels: StandInValue<string>, status: StandInValue<string>, letIn = true): StandIn[] {
+/** What a presence stand-in records: the cells the page pointed at, and the emitter of its cursor events. */
+type PresenceStand = {
+	readonly sent?: (number | null)[];
+	readonly emit?: { current?: (cursor: Cursor) => void };
+};
+
+/** Who has the board open, and their pointers, as a page stand-in serves it. */
+function presence(here: StandInValue<{ person: PersonId; name: string }[]>, stand: PresenceStand = {}): StandIn {
+	return {
+		serve: (host: FacetHost<PiRoamPrincipal>) =>
+			void host.serve(
+				BoardPresence,
+				(_params, _principal, _admitted, self) => {
+					const cursor = self.events<Cursor>();
+					if (stand.emit !== undefined) stand.emit.current = (value) => cursor.emit(value);
+					return {
+						here: here.watch(self),
+						cursor,
+						point: async ({ cell }) => {
+							stand.sent?.push(cell);
+							return null;
+						},
+					};
+				},
+				{ admit: () => constant(allow({})) },
+			),
+	};
+}
+
+/** A board with its pixels, clock status and who is here, standing in for the server. */
+function boardStandIns(
+	pixels: StandInValue<string>,
+	status: StandInValue<string>,
+	here: StandInValue<{ person: PersonId; name: string }[]>,
+	presenceStand: PresenceStand = {},
+	letIn = true,
+): StandIn[] {
 	return [
 		standIn(Board, ({ self }) => ({
 			pixels: () => pixels.watch(self),
@@ -42,6 +78,7 @@ function boardStandIns(pixels: StandInValue<string>, status: StandInValue<string
 				return null;
 			},
 		})),
+		presence(here, presenceStand),
 		{
 			serve: (host: FacetHost<PiRoamPrincipal>) =>
 				void host.serve(TheBoard, () => ({ board: constant(ids.thing("dotjam", Board)) })),
@@ -59,7 +96,8 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 	const pi = ids.workspace("pi"),
 		board = ids.thing("dotjam", Board);
 	const pixels = standInValue(BLANK),
-		status = standInValue("Synced");
+		status = standInValue("Synced"),
+		here = standInValue<{ person: PersonId; name: string }[]>([]);
 	const page = await pageStandIns(
 		{
 			tree: {
@@ -68,7 +106,7 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 				name: "Global",
 				things: [{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw", "reset"] }],
 			},
-			serve: boardStandIns(pixels, status),
+			serve: boardStandIns(pixels, status, here),
 			builtIns: ["things", "home", "transcript", "mentions", "preferences"],
 			facets: [{ name: "dotjam", facet: web }],
 			address: `/?app=${DotJamApp}`,
@@ -140,6 +178,78 @@ it("paints and erases, requires confirmation for reset and tracks permissions", 
 	}
 });
 
+it("shows the others' pointers on the board, live, without rendering the board again", async () => {
+	const pi = ids.workspace("pi"),
+		board = ids.thing("dotjam", Board);
+	const pixels = standInValue(BLANK),
+		status = standInValue("Synced"),
+		here = standInValue<{ person: PersonId; name: string }[]>([
+			{ person: ids.person("anna"), name: "Anna" },
+			{ person: ids.person("bo"), name: "Bo" },
+		]);
+	const sent: (number | null)[] = [];
+	const emit: { current?: (cursor: Cursor) => void } = {};
+	const page = await pageStandIns(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Global",
+				things: [{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw"] }],
+			},
+			serve: boardStandIns(pixels, status, here, { sent, emit }),
+			builtIns: ["things", "home", "transcript", "mentions", "preferences"],
+			facets: [{ name: "dotjam", facet: web }],
+			address: `/?app=${DotJamApp}`,
+		},
+		context,
+	);
+	try {
+		page.render(<Page />);
+		const surface = await page.screen.findByRole("button", { name: /52 by 16/ });
+		// Subscribed once the presence is held.
+		await waitFor(() => assert.ok(emit.current !== undefined));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		// No list of people: their names are on their pointers.
+		assert.ok(page.screen.queryByRole("list") === null);
+		// Bo points at a cell: the others see Bo's pointer there, named.
+		const cell = 3 * WIDTH + 4;
+		const marker = () => document.querySelector<HTMLElement>(`[data-dotjam-cursor="${ids.person("bo")}"]`);
+		emit.current!({ who: ids.person("bo"), name: "Bo", cell });
+		await waitFor(() => assert.ok(marker() !== null));
+		assert.equal(marker()!.textContent, "Bo");
+		assert.equal(marker()!.style.transform, "translate(400%, 300%)");
+		// A burst of moves draws its last cell, in a render or two of the pointers alone: never the board or its page.
+		for (const name of ["Studio", "Matrix", "Cursors"]) page.rendered(name);
+		for (let i = 0; i < 200; i++) emit.current!({ who: ids.person("bo"), name: "Bo", cell: i });
+		await waitFor(() => assert.equal(marker()?.style.transform, `translate(${(199 % WIDTH) * 100}%, 300%)`));
+		assert.deepEqual(page.rendered("Studio"), []);
+		assert.deepEqual(page.rendered("Matrix"), []);
+		const drawn = page.rendered("Cursors").length;
+		assert.ok(drawn >= 1 && drawn <= 3, `${drawn} renders for 200 moves`);
+		// One's own pointer is not drawn.
+		emit.current!({ who: ids.person("anna"), name: "Anna", cell: 0 });
+		assert.ok(document.querySelector(`[data-dotjam-cursor="${ids.person("anna")}"]`) === null);
+		// Bo leaves the board: Bo's pointer goes.
+		emit.current!({ who: ids.person("bo"), name: "Bo", cell: null });
+		await waitFor(() => assert.ok(marker() === null));
+		// Bo points again, then closes the board: their pointer goes.
+		emit.current!({ who: ids.person("bo"), name: "Bo", cell });
+		await waitFor(() => assert.ok(marker() !== null));
+		here.set([{ person: ids.person("anna"), name: "Anna" }]);
+		await waitFor(() => assert.ok(marker() === null));
+		// The page tells the others which cell its pointer is over.
+		surface.getBoundingClientRect = () => new DOMRect(0, 0, 520, 160);
+		await page.user.pointer({ target: surface, coords: { x: 5, y: 15 } });
+		await waitFor(() => assert.deepEqual(sent, [WIDTH]));
+		// Its own pointer moving never rebuilds the board either.
+		assert.deepEqual(page.rendered("Matrix"), []);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
 it("says so to someone the board isn't shared with, and links into the app from the board's settings", async () => {
 	const pi = ids.workspace("pi"),
 		board = ids.thing("dotjam", Board);
@@ -151,7 +261,7 @@ it("says so to someone the board isn't shared with, and links into the app from 
 		pageStandIns(
 			{
 				tree: { ...tree, things },
-				serve: boardStandIns(standInValue(BLANK), standInValue("Synced"), things.length > 0),
+				serve: boardStandIns(standInValue(BLANK), standInValue("Synced"), standInValue([]), {}, things.length > 0),
 				builtIns: ["things", "home", "transcript", "mentions", "preferences"],
 				facets: [{ name: "dotjam", facet: web }],
 				address,
