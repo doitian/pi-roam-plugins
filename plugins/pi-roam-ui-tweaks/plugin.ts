@@ -14,6 +14,8 @@ export const CloseOnSuccess = uiTweaksPlugin.preference<boolean>("close-on-succe
 export const messages = uiTweaksPlugin.messages({
 	en: {
 		toggle: "Toggle terminal pane",
+		toggleFiles: "Toggle files pane",
+		toggleChanges: "Toggle changes pane",
 		nextSession: "Next session",
 		previousSession: "Previous session",
 		title: "Terminal toggle",

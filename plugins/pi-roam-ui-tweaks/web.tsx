@@ -1,16 +1,18 @@
 // The terminal toggle's web facet: commands that toggle the Terminals pane and cycle the sessions beside the current
 // one, and this device's terminal font (its section in the person's settings and the page hold that applies it).
 
-import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
+import { defineFacet, PI_WORKSPACE, RolePlaces, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import {
+	CallSplitIcon,
 	command,
 	type Command,
+	FolderIcon,
 	pageHold,
 	plugin,
 	TerminalIcon,
 	useCommand,
+	useHeld,
 	useLinks,
-	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { preferenceSection, preferenceView } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
@@ -22,14 +24,18 @@ import {
 	sidePart,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
+import { FilesPane } from "@earendil-works/pi-roam/v1/web/files";
 import { TerminalsPane } from "@earendil-works/pi-roam/v1/web/terminals";
+import { ChangesPaneToken } from "@earendil-works/pi-roam/v1/web/vcs";
 import { CloseOnSuccess, messages, uiTweaksPlugin } from "./plugin.ts";
 import { CloseOnSuccessHold, CloseOnSuccessToggle } from "./terminal-exit.tsx";
 import { TerminalFontHold, TerminalFontSection } from "./terminal-font.tsx";
 
 const toggleWeb = plugin("pi-roam-ui-tweaks");
 const TogglePart = toggleWeb.sidePart<undefined>("bridge");
-const TERMINAL_PANE = `side:${TerminalsPane.part}`;
+const TERMINALS_PANE_ID = `side:${TerminalsPane.part}`;
+const FILES_PANE = `side:${FilesPane.part}`;
+const CHANGES_PANE = `side:${ChangesPaneToken.part}`;
 
 /** The terminals plugin's marks: the pane, a terminal shown, the empty pane, New's button, nowhere to open, refused. */
 const TERMINALS_PANE = "[data-terminals-pane]";
@@ -101,6 +107,18 @@ export const ToggleTerminal: Command = {
 	icon: TerminalIcon,
 };
 
+export const ToggleFiles: Command = {
+	id: uiTweaksPlugin.id("toggle-files"),
+	title: messages.message("toggleFiles"),
+	icon: FolderIcon,
+};
+
+export const ToggleChanges: Command = {
+	id: uiTweaksPlugin.id("toggle-changes"),
+	title: messages.message("toggleChanges"),
+	icon: CallSplitIcon,
+};
+
 export const NextSession: Command = {
 	id: uiTweaksPlugin.id("next-session"),
 	title: messages.message("nextSession"),
@@ -111,29 +129,28 @@ export const PreviousSession: Command = {
 	title: messages.message("previousSession"),
 };
 
-type SiblingSession = { readonly session: SessionId; readonly name: string; readonly touchedAt: number };
+type NavigableSession = { readonly session: SessionId; readonly touchedAt: number };
 
-const INFO = ["info"] as const;
-const CHILDREN = ["children"] as const;
+/** All sessions the person has a role in below Pi, with activity: across every project (as Cmd+K's session search). */
+const SESSION_PLACES = {
+	under: PI_WORKSPACE,
+	kind: SessionWorkspace.name,
+	containers: false,
+	makes: "",
+	activity: true,
+};
+const PLACES_READ = ["list"] as const;
 
-/** The sessions directly below the current session's place, in the rail's (newest activity first) order. */
-function useSiblingSessions(workspace: SessionId | undefined): readonly SiblingSession[] {
-	const own = useWorkspace(workspace, INFO);
-	const info = own.kind === "ready" ? own.held.data.info : undefined;
-	const place = info === undefined ? undefined : info.kind === SessionWorkspace.name ? info.parent : info.workspace;
-	const hold = useWorkspace(place ?? undefined, CHILDREN);
-	const children = hold.kind === "ready" ? hold.held.data.children.rows : undefined;
-	if (children === undefined) return [];
-	const rows: SiblingSession[] = [];
-	for (const row of children) {
-		if (row.kind !== SessionWorkspace.name) continue;
-		rows.push({
-			session: row.workspace as SessionId,
-			name: row.name,
-			touchedAt: row.presence.kind === "present" ? row.presence.touchedAt : 0,
-		});
+/** Every session the person has a role in, across projects, newest activity first, wrapping at the ends. */
+function useNavigableSessions(): readonly NavigableSession[] {
+	const hold = useHeld(RolePlaces, SESSION_PLACES, PLACES_READ);
+	const places = hold.kind === "ready" ? hold.held.data.list.rows : undefined;
+	if (places === undefined) return [];
+	const rows: NavigableSession[] = [];
+	for (const place of places) {
+		if (place.kind !== SessionWorkspace.name) continue;
+		rows.push({ session: place.workspace as SessionId, touchedAt: place.activity?.touchedAt ?? 0 });
 	}
-	// The rail lists a place's sessions newest activity first (rail-model.ts newestFirst).
 	rows.sort((a, b) => b.touchedAt - a.touchedAt);
 	return rows;
 }
@@ -148,11 +165,11 @@ function TabsBridge(_props: ComposerButtonProps) {
 function SessionCommands({ session }: { readonly session: SessionId }) {
 	const side = useSessionSide();
 	const links = useLinks();
-	const siblings = useSiblingSessions(session);
+	const sessions = useNavigableSessions();
 	useCommand(ToggleTerminal, () => {
 		const tabs = currentTabs;
 		if (tabs === undefined) return;
-		const terminal = tabs.views.find((view) => view.pane === TERMINAL_PANE);
+		const terminal = tabs.views.find((view) => view.pane === TERMINALS_PANE_ID);
 		if (terminal !== undefined) {
 			cancelTerminalCreate();
 			tabs.close([terminal.pane]);
@@ -161,13 +178,22 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 		side?.open(TerminalsPane);
 		if (side !== undefined) createTerminalWhenNone(tabs.area.current);
 	});
+	const togglePane = (pane: string, open: () => void) => {
+		const tabs = currentTabs;
+		if (tabs === undefined) return;
+		const view = tabs.views.find((each) => each.pane === pane);
+		if (view !== undefined) tabs.close([view.pane]);
+		else open();
+	};
+	useCommand(ToggleFiles, () => togglePane(FILES_PANE, () => side?.open(FilesPane)));
+	useCommand(ToggleChanges, () => togglePane(CHANGES_PANE, () => side?.open(ChangesPaneToken)));
 	const cycle = (step: 1 | -1) => {
-		if (siblings.length < 2) return;
-		const at = siblings.findIndex((row) => row.session === session);
+		if (sessions.length < 2) return;
+		const at = sessions.findIndex((row) => row.session === session);
 		const next =
 			at === -1
-				? siblings[step === 1 ? 0 : siblings.length - 1]
-				: siblings[(at + step + siblings.length) % siblings.length];
+				? sessions[step === 1 ? 0 : sessions.length - 1]
+				: sessions[(at + step + sessions.length) % sessions.length];
 		if (next !== undefined && next.session !== session)
 			links.open({ kind: "workspace", workspace: next.session });
 	};
@@ -179,6 +205,8 @@ function SessionCommands({ session }: { readonly session: SessionId }) {
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	command(self, ToggleTerminal);
+	command(self, ToggleFiles);
+	command(self, ToggleChanges);
 	command(self, NextSession);
 	command(self, PreviousSession);
 	pageHold(self, TerminalFontHold);

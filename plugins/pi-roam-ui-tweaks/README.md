@@ -1,11 +1,14 @@
 # Pi Roam UI tweaks
 
-Adds the commands **Toggle terminal pane** (`pi-roam-ui-tweaks.toggle`), **Next session**
+Adds the commands **Toggle terminal pane** (`pi-roam-ui-tweaks.toggle`), **Toggle files pane**
+(`pi-roam-ui-tweaks.toggle-files`), **Toggle changes pane** (`pi-roam-ui-tweaks.toggle-changes`), **Next session**
 (`pi-roam-ui-tweaks.next-session`) and **Previous session** (`pi-roam-ui-tweaks.previous-session`) to the Coding app.
 Toggle terminal pane closes the session area's Terminals pane if it is open, or opens it if it is not; when the
 session has no terminal yet, opening the pane also makes a new one there, as the pane's New terminal button does (where
-the session works and the person may use its machine). The session commands cycle through the sessions directly below
-the current session's place, wrapping at the ends. The keys themselves are set in the Pi's `keybindings.json`.
+the session works and the person may use its machine). Toggle files pane and toggle changes pane close their pane if it is
+open in the session area, or open it if it is not. The session commands cycle through every session the person has a
+role in, across projects, newest activity first and wrapping at the ends. The keys themselves are set in the Pi's
+`keybindings.json`.
 
 ## Close terminal on success
 
