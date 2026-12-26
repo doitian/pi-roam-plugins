@@ -1,6 +1,6 @@
 // The inbox's tabs: what waits for the person, what they track in Linear instead, and everything there is.
 
-import type { Message, Snapshot } from "./types.ts";
+import type { Counts, Message, Snapshot } from "./types.ts";
 
 export type Tab = "pending" | "tracking" | "all";
 
@@ -40,23 +40,73 @@ export function countIn(tab: Tab, lists: Lists): number {
 	return counts.new + counts.triage + counts.pending + counts.done;
 }
 
-/** The lists with `message` as it is now, so that they are right before the server is asked again. */
+type Bucket = "pending" | "triage" | "done";
+
+/** How many messages of one status a list has at most: as many as the server is asked for. */
+export const LIST_LIMITS: Readonly<Record<Bucket, number>> = { pending: 300, triage: 300, done: 100 };
+
+function bucketOf(status: string): Bucket {
+	return status === "done" || status === "pending" ? status : "triage";
+}
+
+export function findMessage(lists: Lists, id: string): Message | undefined {
+	return [...lists.pending, ...lists.triage, ...lists.done].find((entry) => entry.id === id);
+}
+
+/** The counts once a message went from status `from` (none: it is new) to `to`. */
+export function countsMoved(counts: Counts, from: string | undefined, to: string | undefined): Counts {
+	if (from === to) return counts;
+	const next = { ...counts } as Record<string, number>;
+	if (from !== undefined) next[from] = Math.max(0, (next[from] ?? 0) - 1);
+	if (to !== undefined) next[to] = (next[to] ?? 0) + 1;
+	return next as Counts;
+}
+
+/** `list` with `message` first among those of its status (new ones are listed before those in triage). */
+function inserted(list: readonly Message[], message: Message, limit: number): Message[] {
+	const at = message.status === "triage" ? list.findIndex((entry) => entry.status !== "new") : 0;
+	const next = at < 0 ? [...list, message] : [...list.slice(0, at), message, ...list.slice(at)];
+	const same = next.filter((entry) => entry.status === message.status);
+	const over = same.length > limit ? same.at(-1) : undefined;
+	return over === undefined ? next : next.filter((entry) => entry !== over);
+}
+
+/** The lists with `message` as it is now, which may be one they don't have yet: the latest change comes first. */
 export function withMessage(lists: Lists, message: Message): Lists {
-	const listOf = (status: string) => (status === "done" ? "done" : status === "pending" ? "pending" : "triage");
-	const before = [...lists.pending, ...lists.triage, ...lists.done].find((entry) => entry.id === message.id);
-	if (before === undefined) return lists;
-	const to = listOf(message.status);
+	const before = findMessage(lists, message.id);
+	const to = bucketOf(message.status);
 	const next = { ...lists };
-	if (listOf(before.status) === to) {
+	if (before?.status === message.status && before.updated === message.updated) {
 		next[to] = lists[to].map((entry) => (entry.id === message.id ? message : entry));
-	} else {
-		const from = listOf(before.status);
-		next[from] = lists[from].filter((entry) => entry.id !== message.id);
-		next[to] = [message, ...lists[to]];
+		return next;
 	}
-	if (before.status === message.status) return next;
-	const counts: Record<string, number> = { ...lists.health.counts };
-	counts[before.status] = Math.max(0, (counts[before.status] ?? 0) - 1);
-	counts[message.status] = (counts[message.status] ?? 0) + 1;
-	return { ...next, health: { ...lists.health, counts: counts as typeof lists.health.counts } };
+	if (before !== undefined) {
+		const from = bucketOf(before.status);
+		next[from] = lists[from].filter((entry) => entry.id !== message.id);
+	}
+	next[to] = inserted(next[to], message, LIST_LIMITS[to]);
+	const counts = countsMoved(lists.health.counts, before?.status, message.status);
+	return { ...next, health: { ...lists.health, counts } };
+}
+
+/** The lists without the messages `ids`. */
+export function withoutMessages(lists: Lists, ids: readonly string[]): Lists {
+	const gone = new Set(ids);
+	const kept = (list: Message[]) => list.filter((entry) => !gone.has(entry.id));
+	const counts = ids.reduce(
+		(now, id) => countsMoved(now, findMessage(lists, id)?.status, undefined),
+		lists.health.counts,
+	);
+	return {
+		...lists,
+		pending: kept(lists.pending),
+		triage: kept(lists.triage),
+		done: kept(lists.done),
+		health: { ...lists.health, counts },
+	};
+}
+
+/** How many messages wait for the person: pending, and not followed in Linear instead. */
+export function waitingIn(lists: Lists): number {
+	return lists.health.counts.waiting ?? messagesIn("pending", lists).length;
 }

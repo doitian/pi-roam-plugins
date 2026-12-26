@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The inbox follows hc-inbox-server's events instead of asking every two seconds: lists and the open message change as
+  it happens, and the inbox's row is marked as needing you while a message waits.
 - The tabs are Pending, Tracking (messages tracked in Linear, no longer among the pending ones) and All, which has the
   messages in triage and the finished ones, each with its state.
 - Selecting text in a review opens Approve, Comment and Reject at the mouse. A comment is written there, so the document

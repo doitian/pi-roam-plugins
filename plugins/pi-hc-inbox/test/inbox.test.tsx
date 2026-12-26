@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type EventSource, type JsonValue } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn } from "@earendil-works/pi-roam/v1/testing/page";
+import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { InboxKind, InboxView } from "../contract.ts";
-import type { Message } from "../types.ts";
+import type { HistoryEntry, InboxDelta, Message, Snapshot } from "../types.ts";
 import inboxWeb from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -26,7 +26,57 @@ let messages: Message[];
 let answer: (() => void) | undefined;
 let answered: unknown[];
 let held: boolean;
+/** Whether the lists tell of a change only once `tell` is called. */
+let late: boolean;
+let reads: string[];
+/** Refuses to read a message. */
+let away: boolean;
+let seq: number;
+let inboxNow: ReturnType<typeof standInValue<JsonValue>>;
+let sources: EventSource<InboxDelta>[];
+
+function snapshot(): Snapshot {
+	const by = (status: string) => messages.filter((message) => message.status === status);
+	return {
+		ok: true,
+		health: {
+			version: "1",
+			last_seq: seq,
+			linear: true,
+			counts: { new: 0, triage: 0, pending: by("pending").length, done: by("done").length },
+		},
+		pending: by("pending"),
+		triage: [],
+		done: by("done"),
+		suggestions: [],
+		at: 0,
+	};
+}
+
+const publish = (next: Snapshot | null) => inboxNow.set(next as unknown as JsonValue);
+function emit(delta: InboxDelta) {
+	for (const source of sources) source.emit(delta);
+}
+
+/** Makes `next` of its message, as the server does: the lists tell it, then an event. */
+function change(next: Message, entry: Partial<HistoryEntry> = {}, payloadChanged = false) {
+	const known = messages.some((message) => message.id === next.id);
+	const full = { at, version: next.version, event: "updated", ...entry };
+	const stored = { ...next, history: [...(next.history ?? []), full] };
+	messages = known ? messages.map((message) => (message.id === next.id ? stored : message)) : [stored, ...messages];
+	seq++;
+	if (late) return;
+	publish(snapshot());
+	const { payload: _payload, history: _history, ...message } = next;
+	emit({ kind: "message", seq, change: full, message, ...(payloadChanged ? { payloadChanged } : {}) });
+}
+
 beforeEach(async () => {
+	late = false;
+	reads = [];
+	away = false;
+	seq = 1;
+	sources = [];
 	held = false;
 	answer = undefined;
 	answered = [];
@@ -45,7 +95,7 @@ beforeEach(async () => {
 		created: at,
 		updated: at,
 	}));
-	const by = (status: string) => messages.filter((message) => message.status === status);
+	inboxNow = standInValue(snapshot() as unknown as JsonValue);
 	const unused = async () => null;
 	page = await pageStandIns(
 		{
@@ -56,22 +106,22 @@ beforeEach(async () => {
 				things: [{ thing: inbox, kind: InboxKind.name, name: "HC Inbox", ticks: ["read", "write"] }],
 			},
 			serve: [
-				standIn(InboxKind, () => ({
-					snapshot: async () => ({
-						ok: true,
-						health: {
-							version: "1",
-							last_seq: 1,
-							linear: true,
-							counts: { new: 0, triage: 0, pending: by("pending").length, done: by("done").length },
-						},
-						pending: by("pending"),
-						triage: [],
-						done: by("done"),
-						suggestions: [],
-						at: 0,
-					}),
-					message: async ({ id }: { id: string }) => messages.find((message) => message.id === id)!,
+				standIn(InboxKind, ({ self }) => ({
+					inbox: () => inboxNow.watch(self),
+					changed: () => {
+						const source = self.events<InboxDelta>();
+						sources.push(source);
+						return source;
+					},
+					snapshot: async () => {
+						publish(snapshot());
+						return snapshot();
+					},
+					message: async ({ id }: { id: string }) => {
+						reads.push(id);
+						if (away) throw new Error("cannot reach hc-inbox");
+						return messages.find((message) => message.id === id)!;
+					},
 					done: async ({ id }: { id: string }) => {
 						if (held) {
 							const { promise, resolve } = Promise.withResolvers<void>();
@@ -79,7 +129,7 @@ beforeEach(async () => {
 							await promise;
 						}
 						const done = { ...messages.find((message) => message.id === id)!, status: "done", version: 2 };
-						messages = messages.map((message) => (message.id === id ? done : message));
+						change(done, { event: "answered", done: true });
 						return done;
 					},
 					review: unused,
@@ -92,8 +142,9 @@ beforeEach(async () => {
 					forward: unused,
 					trackLinear: async ({ id }: { id: string }) => {
 						const linear = { id: "l1", identifier: "SC-1", url: "https://linear.app/x/SC-1", linked: true };
-						messages = messages.map((message) =>
-							message.id === id ? { ...message, linear, version: 2 } : message,
+						change(
+							{ ...messages.find((message) => message.id === id)!, linear, version: 2 },
+							{ event: "linear" },
 						);
 						return messages.find((message) => message.id === id)!;
 					},
@@ -215,4 +266,94 @@ it("moves a message tracked in Linear to Tracking, and has everything in All", a
 	assert.equal(shown(), "First");
 	assert.equal(tab(/^Tracking/).textContent, "Tracking0");
 	assert.deepEqual(page.errors, []);
+});
+
+const rowTitles = () => [...document.querySelectorAll(".hci-row-title")].map((row) => row.textContent);
+const message = (id: string) => messages.find((entry) => entry.id === id)!;
+
+it("shows a new message as the server tells of it, and never asks for the lists", async () => {
+	const intervals: unknown[] = [];
+	const { setInterval } = globalThis;
+	globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+		intervals.push(args[1]);
+		return setInterval(...args);
+	}) as typeof setInterval;
+	try {
+		change({ ...message("m1"), id: "m4", title: "Fourth", history: [] }, { event: "created" });
+		await waitFor(() => assert.deepEqual(rowTitles(), ["Fourth", "First", "Second", "Third"]));
+		fireEvent.click(page.screen.getByRole("button", { name: /^Fourth/ }));
+		await waitFor(() => assert.equal(shown(), "Fourth"));
+	} finally {
+		globalThis.setInterval = setInterval;
+	}
+	assert.ok(!intervals.includes(1800) && !intervals.includes(2000));
+	assert.ok(page.log.calls.every(({ method }) => method !== "snapshot"));
+});
+
+it("keeps the open message as it is, with one read of it", async () => {
+	messages = messages.map((entry) => (entry.id === "m2" ? { ...entry, payload: { ticket: "one" } } : entry));
+	fireEvent.click(page.screen.getByRole("button", { name: /^Second/ }));
+	const payload = () => document.querySelector(".hci-payload")?.textContent;
+	await waitFor(() => assert.match(payload() ?? "", /one/));
+	reads = [];
+
+	change({ ...message("m2"), title: "Second, again", version: 2 }, { ops: [{ title: "Second, again" }] });
+	await waitFor(() => assert.equal(shown(), "Second, again"));
+	assert.match(payload() ?? "", /one/, "an event leaves the payload out");
+	change(message("m2"), { event: "delivered", ok: true, to: { kind: "bot", address: "triage" } });
+	await page.screen.findByText("History (2)");
+	assert.deepEqual(reads, []);
+
+	const entry = { ops: [{ payload: { ticket: "two" } }] };
+	change({ ...message("m2"), payload: { ticket: "two" }, version: 3 }, entry, true);
+	await waitFor(() => assert.match(payload() ?? "", /two/));
+	await page.screen.findByText("History (3)");
+	assert.deepEqual(reads, ["m2"]);
+	assert.deepEqual(page.errors, []);
+});
+
+it("leaves a message that is deleted for good", async () => {
+	messages = messages.filter((entry) => entry.id !== "m1");
+	seq++;
+	publish(snapshot());
+	emit({ kind: "purged", seq, ids: ["m1"] });
+	await waitFor(() => assert.equal(shown(), "Second"));
+	assert.deepEqual(rowTitles(), ["Second", "Third"]);
+	assert.deepEqual(page.errors, []);
+});
+
+it("doesn't show a finished message again before the lists tell of it", async () => {
+	late = true;
+	press("Done");
+	await waitFor(() => assert.equal(shown(), "Second"));
+	assert.deepEqual(rowTitles(), ["Second", "Third"]);
+	publish(snapshot());
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(shown(), "Second");
+	assert.deepEqual(rowTitles(), ["Second", "Third"]);
+});
+
+it("says that the server can't be reached, keeping the lists in view", async () => {
+	publish({ ok: false, error: "cannot reach hc-inbox" });
+	await page.screen.findByText("cannot reach hc-inbox");
+	await page.screen.findByText("offline");
+	assert.deepEqual(rowTitles(), ["First", "Second", "Third"]);
+	press("Refresh");
+	await page.screen.findByText("live");
+	assert.ok(page.screen.queryByText("cannot reach hc-inbox") === null);
+});
+
+it("reads a message again that couldn't be read while the server was away", async () => {
+	messages = messages.map((entry) => (entry.id === "m2" ? { ...entry, payload: { ticket: "one" } } : entry));
+	away = true;
+	publish({ ok: false, error: "server away" });
+	await page.screen.findByText("offline");
+	fireEvent.click(page.screen.getByRole("button", { name: /^Second/ }));
+	const failure = () => document.querySelector(".hci-detail-scroll > .hci-error");
+	await waitFor(() => assert.ok(failure() !== null));
+	away = false;
+	seq++;
+	publish(snapshot());
+	await waitFor(() => assert.match(document.querySelector(".hci-payload")?.textContent ?? "", /one/));
+	assert.ok(failure() === null);
 });

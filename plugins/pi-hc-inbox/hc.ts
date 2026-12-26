@@ -7,22 +7,14 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type {
-	Address,
-	Answer,
-	Counts,
-	FileEntry,
-	Health,
-	Message,
-	ReviewRequest,
-	ReviewView,
-	Snapshot,
-} from "./types.ts";
+import { LIST_LIMITS, type Lists } from "./tabs.ts";
+import type { Address, Answer, FileEntry, Health, Message, ReviewRequest, ReviewView } from "./types.ts";
 
 const CONFIG_CACHE_MS = 5_000;
 const TEXT_LIMIT = 400_000;
 const DIFF_LIMIT = 500_000;
-const LIST_LIMIT = 300;
+/** The server sends a comment every 15 s: a stream silent for this long is dead. */
+const STREAM_IDLE_MS = 60_000;
 const MAX_EXEC_BUFFER = 64 * 1024 * 1024;
 
 type Endpoint =
@@ -32,9 +24,14 @@ type Endpoint =
 type Config = { text: string; at: number };
 let cachedConfig: Config | undefined;
 
-function configDir(): string {
+export function configDir(): string {
 	const base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
 	return path.join(base, "hc-inbox");
+}
+
+/** Has `server.toml` read again at its next use. */
+export function forgetConfig(): void {
+	cachedConfig = undefined;
 }
 
 async function serverConfigText(): Promise<string> {
@@ -93,9 +90,26 @@ async function endpoint(): Promise<Endpoint> {
 	return { kind: "unix", socketPath: path.join(dir, "hc-inbox", "server.sock") };
 }
 
+/** Names the server in use, to tell whether a changed configuration means another one. */
+export async function endpointKey(): Promise<string> {
+	return JSON.stringify(await endpoint());
+}
+
 type ApiReply = { status: number; body: unknown };
 
-async function apiRequest(method: string, route: string, body?: unknown): Promise<ApiReply> {
+/** Every request has a socket of its own: none is left in a pool after a reload or to a server that restarted. */
+function requestOptions(target: Endpoint, headers: Record<string, string>): http.RequestOptions {
+	if (target.kind === "unix") return { socketPath: target.socketPath, headers, agent: false };
+	const authorized = target.token === undefined ? headers : { ...headers, authorization: `Bearer ${target.token}` };
+	return { hostname: target.hostname, port: target.port, headers: authorized, agent: false };
+}
+
+function unreachable(error: Error, target: Endpoint): Error {
+	const where = target.kind === "tcp" ? ` (${target.hostname}:${target.port})` : "";
+	return new Error(`cannot reach hc-inbox: ${error.message}${where}`);
+}
+
+async function apiRequest(method: string, route: string, body?: unknown, signal?: AbortSignal): Promise<ApiReply> {
 	const target = await endpoint();
 	const payload = body === undefined ? undefined : JSON.stringify(body);
 	const headers: Record<string, string> = { accept: "application/json" };
@@ -103,15 +117,12 @@ async function apiRequest(method: string, route: string, body?: unknown): Promis
 		headers["content-type"] = "application/json";
 		headers["content-length"] = String(Buffer.byteLength(payload));
 	}
-	if (target.kind === "tcp" && target.token !== undefined) headers.authorization = `Bearer ${target.token}`;
-	const options: http.RequestOptions =
-		target.kind === "unix"
-			? { socketPath: target.socketPath, path: route, method, headers }
-			: { hostname: target.hostname, port: target.port, path: route, method, headers };
+	const options: http.RequestOptions = { ...requestOptions(target, headers), path: route, method, signal };
 	return new Promise((resolve, reject) => {
 		const request = http.request(options, (response) => {
 			const chunks: Buffer[] = [];
 			response.on("data", (chunk: Buffer) => chunks.push(chunk));
+			response.on("error", (error) => reject(unreachable(error, target)));
 			response.on("end", () => {
 				const text = Buffer.concat(chunks).toString("utf8");
 				let parsed: unknown;
@@ -126,20 +137,14 @@ async function apiRequest(method: string, route: string, body?: unknown): Promis
 			});
 		});
 		request.setTimeout(30_000, () => request.destroy(new Error("hc-inbox did not answer within 30s")));
-		request.on("error", (error) =>
-			reject(
-				new Error(
-					`cannot reach hc-inbox: ${error.message}${target.kind === "tcp" ? ` (${target.hostname}:${target.port})` : ""}`,
-				),
-			),
-		);
+		request.on("error", (error) => reject(unreachable(error, target)));
 		if (payload !== undefined) request.write(payload);
 		request.end();
 	});
 }
 
-async function api(method: string, route: string, body?: unknown): Promise<unknown> {
-	const reply = await apiRequest(method, route, body);
+async function api(method: string, route: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+	const reply = await apiRequest(method, route, body, signal);
 	if (reply.status >= 400) {
 		const errorBody = reply.body as { error?: string; current?: Message } | undefined;
 		const base = errorBody?.error ?? `hc-inbox answered ${reply.status}`;
@@ -153,28 +158,101 @@ function messagePath(id: string, suffix = ""): string {
 	return `/v1/messages/${encodeURIComponent(id)}${suffix}`;
 }
 
-export async function snapshot(): Promise<Snapshot> {
-	try {
-		const [health, pending, triage, fresh, done] = await Promise.all([
-			api("GET", "/v1/health"),
-			api("GET", `/v1/messages?status=pending&limit=${LIST_LIMIT}`),
-			api("GET", `/v1/messages?status=triage&limit=${LIST_LIMIT}`),
-			api("GET", `/v1/messages?status=new&limit=${LIST_LIMIT}`),
-			api("GET", `/v1/messages?status=done&limit=100`),
-		]);
-		const lists = [pending, triage, fresh, done] as { messages?: Message[] }[];
-		return {
-			ok: true,
-			health: health as Health,
-			pending: lists[0]?.messages ?? [],
-			triage: [...(lists[2]?.messages ?? []), ...(lists[1]?.messages ?? [])],
-			done: lists[3]?.messages ?? [],
-			suggestions: await suggestions(),
-			at: Date.now(),
-		};
-	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+/** A message as the lists have it. */
+export function listItem({ payload: _payload, history: _history, ...item }: Message): Message {
+	return item;
+}
+
+/** The lists as they are now, and whether the server can leave payloads out: 0.7 refuses a parameter it doesn't know. */
+export type Hydrated = { readonly lists: Lists; readonly omitPayload: boolean };
+
+const HYDRATE_TRIES = 3;
+
+async function readHealth(signal: AbortSignal): Promise<Health> {
+	return (await api("GET", "/v1/health", undefined, signal)) as Health;
+}
+
+/**
+ * Reads the lists; everything up to their `health.last_seq` is in them, as it is asked for first. 0.7's events tell no
+ * counts to correct them by, so there the lists are read again if something happened meanwhile.
+ */
+export async function hydrate(signal: AbortSignal): Promise<Hydrated> {
+	let health = await readHealth(signal);
+	for (let tries = 1; ; tries++) {
+		const hydrated = await readLists(health, signal);
+		if (hydrated.omitPayload || tries === HYDRATE_TRIES) return hydrated;
+		const now = await readHealth(signal);
+		if (now.last_seq === health.last_seq) return hydrated;
+		health = now;
 	}
+}
+
+async function readLists(health: Health, signal: AbortSignal): Promise<Hydrated> {
+	const omitPayload = typeof health.counts.waiting === "number";
+	const listOf = async (status: string, limit: number) => {
+		const query = `status=${status}&limit=${limit}${omitPayload ? "&omit_payload=true" : ""}`;
+		const { messages } = (await api("GET", `/v1/messages?${query}`, undefined, signal)) as { messages?: Message[] };
+		return (messages ?? []).map(listItem);
+	};
+	const [pending, triage, fresh, done, addresses] = await Promise.all([
+		listOf("pending", LIST_LIMITS.pending),
+		listOf("triage", LIST_LIMITS.triage),
+		listOf("new", LIST_LIMITS.triage),
+		listOf("done", LIST_LIMITS.done),
+		suggestions(),
+	]);
+	return {
+		lists: {
+			ok: true,
+			health,
+			pending,
+			triage: [...fresh, ...triage],
+			done,
+			suggestions: addresses,
+			at: Date.now(),
+		},
+		omitPayload,
+	};
+}
+
+/** Streams the server's events after `after` as text to `onText`, until the server ends it; rejects once `signal` aborts. */
+export async function streamEvents(args: {
+	readonly after: number;
+	readonly omitPayload: boolean;
+	readonly signal: AbortSignal;
+	readonly onOpen: () => void;
+	readonly onText: (text: string) => void;
+}): Promise<void> {
+	const { after, omitPayload, signal, onOpen, onText } = args;
+	const target = await endpoint();
+	const path = `/v1/events?after=${after}${omitPayload ? "&omit_payload=true" : ""}`;
+	await new Promise<void>((resolve, reject) => {
+		const request = http.get(
+			{ ...requestOptions(target, { accept: "text/event-stream" }), path, signal },
+			(response) => {
+				if (response.statusCode !== 200) {
+					response.resume();
+					reject(new Error(`hc-inbox answered ${response.statusCode} for its events`));
+					return;
+				}
+				onOpen();
+				response.setEncoding("utf8");
+				response.on("data", (text: string) => {
+					if (signal.aborted) return;
+					try {
+						onText(text);
+					} catch (error) {
+						request.destroy(error as Error);
+						reject(error);
+					}
+				});
+				response.on("error", reject);
+				response.on("end", resolve);
+			},
+		);
+		request.setTimeout(STREAM_IDLE_MS, () => request.destroy(new Error("hc-inbox's events went silent")));
+		request.on("error", (error) => reject(unreachable(error, target)));
+	});
 }
 
 export async function getMessage(id: string): Promise<Message> {
@@ -270,7 +348,8 @@ export async function unlinkLinear(args: { id: string; if_version: number }): Pr
 	)) as Message;
 }
 
-async function suggestions(): Promise<string[]> {
+/** The addresses offered to forward to: the bots, and those the configuration names. */
+export async function suggestions(): Promise<string[]> {
 	const set = new Set<string>();
 	try {
 		const bots = path.join(configDir(), "bots");
@@ -509,5 +588,3 @@ export async function reviewMessage(id: string): Promise<ReviewView> {
 	if (message.review?.kind === "diff") return diffOf(message.review);
 	return { kind: "document", title: message.title, text: bodyDocument(message) };
 }
-
-export type { Counts };

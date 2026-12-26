@@ -69,7 +69,14 @@ export type Message = {
 	updated: string;
 };
 
-export type Counts = { new: number; triage: number; pending: number; done: number };
+export type Counts = {
+	new: number;
+	triage: number;
+	pending: number;
+	done: number;
+	/** The pending ones not tracked in Linear; hc-inbox-server 0.7 doesn't count them. */
+	waiting?: number;
+};
 
 export type Health = {
 	version: string;
@@ -92,6 +99,23 @@ export type Snapshot =
 			at: number;
 	  }
 	| { ok: false; error: string };
+
+/** An event of the server's stream; 0.7 sends neither `kind` nor `counts`, and none for a purge. */
+export type InboxStreamEvent =
+	| {
+			kind?: "message";
+			seq: number;
+			counts?: Counts;
+			previous_status?: string;
+			change: HistoryEntry;
+			message: Message;
+	  }
+	| { kind: "purged"; seq: number; counts?: Counts; at?: string; ids: string[] };
+
+/** What an open view hears of a stream event (the kind's `changed`): a message comes without payload and history. */
+export type InboxDelta =
+	| { kind: "message"; seq: number; change: HistoryEntry; message: Message; payloadChanged?: boolean }
+	| { kind: "purged"; seq: number; ids: string[] };
 
 export type FileEntry = { name: string; dir: boolean; size?: number };
 

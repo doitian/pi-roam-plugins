@@ -5,7 +5,8 @@ A live web view of hc-inbox inside Pi Roam, replacing `hc-inbox-tui` with a rich
 ## What it adds
 
 - **HC Inbox** (`ian.hc-inbox.inbox`): one seeded thing in Pi whose view is the inbox:
-  - Pending, Tracking (open messages followed in Linear) and All lists with counts, search, and live polling of the local hc-inbox server.
+  - Pending, Tracking (open messages followed in Linear) and All lists with counts and search, live from the local hc-inbox
+    server's event stream.
   - Message detail with Markdown body, payload, labels, links, Linear state, and history.
   - Questions with choices (single or multi), Recommended badge, "Other" free text, per-question notes, Save answers and
     Send answers & finish; Dismiss tells whoever is waiting.
@@ -22,13 +23,21 @@ A live web view of hc-inbox inside Pi Roam, replacing `hc-inbox-tui` with a rich
       feedback, Request changes, and Approve / Approve with notes.
 
 The server facet speaks hc-inbox's HTTP API over its Unix socket (or `HC_INBOX_URL`/`HC_INBOX_TOKEN`); the page talks
-only to the plugin's own methods, never directly to the socket.
+only to the plugin's own members, never directly to the socket.
+
+One follower (`follower.ts`, served by `feed.ts`) runs as long as the plugin does, whether or not the inbox is open. It
+reads the lists, then takes in every event of `/v1/events` after them, and connects again (after 0.5 s, up to 30 s) when
+the server goes away. Open views get the lists as the kind's state `inbox` and each change as its event `changed`; nothing
+polls. The follower also sets the inbox row's `attention` to `needs-you` while a pending message that isn't tracked in
+Linear waits for you, and notices changes to `~/.config/hc-inbox/server.toml` and the bots. It works with
+hc-inbox-server 0.8 and 0.7 (0.7 can't leave payloads out of what it sends, so it sends more).
 
 ## Develop
 
 ```sh
-node --test "test/*.test.ts"
-pi-roam plugin check .
+npm run check
+npm test
+npm run test:page
 ```
 
 Apply edits to the running Pi with `pi-roam apply` (or the Plugins page).
