@@ -12,6 +12,8 @@
 
 ### Changed
 
+- The list shows two lines of a title.
+- A message is at most as wide as a session's text; it and the list are centred together.
 - The inbox follows hc-inbox-server's events instead of asking every two seconds: lists and the open message change as
   it happens, and the inbox's row is marked as needing you while a message waits.
 - The tabs are Pending, Tracking (messages tracked in Linear, no longer among the pending ones) and All, which has the

@@ -47,11 +47,15 @@ function safeHref(url: string | null | undefined): string | undefined {
 	}
 }
 
-function firstLine(title: string): string {
-	const lines = title
+function linesOf(title: string): string[] {
+	return title
 		.split(/[\n\r]/)
 		.map((line) => line.trim())
 		.filter((line) => line !== "");
+}
+
+function firstLine(title: string): string {
+	const lines = linesOf(title);
 	if (lines.length === 0) return title;
 	return lines.length > 1 ? `${lines[0]} …` : lines[0]!;
 }
@@ -596,7 +600,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 									)}
 									onClick={() => choose(message.id)}
 								>
-									<div className={c("hci-row-title")}>{firstLine(message.title)}</div>
+									<div className={c("hci-row-title")}>{linesOf(message.title).join("\n")}</div>
 									<div className={c("hci-row-meta")}>
 										<span>{addressText(message.sender)}</span>
 										<span title={fullTime(message.updated)}>{relativeTime(message.updated)}</span>
