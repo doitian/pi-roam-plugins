@@ -1,15 +1,17 @@
 // The HC Inbox view: pending, tracked or all messages on the left, the selected message on the right, live from the local
-// hc-inbox server through the kind's methods. Questions, replies, forwards, Linear tracking and reviews (Markdown with
-// Mermaid diagrams and text annotations, folders, and git diffs) all act through the server and refresh immediately.
+// hc-inbox server: the lists are the kind's state, and its events keep the open message as it is. Questions, replies,
+// forwards, Linear tracking and reviews (Markdown with Mermaid diagrams and text annotations, folders, and git diffs) all
+// act through the server; what they answer shows at once.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { useAction } from "@earendil-works/pi-roam/v1/web";
+import { PageConnection, useAction, useEvents, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { withFull, withUpdate } from "./detail.ts";
 import { InboxMarkdown } from "./markdown.tsx";
 import { QuestionsSection } from "./questions-section.tsx";
 import { ReviewPanel } from "./review-panel.tsx";
-import { countIn, inTab, messagesIn, TABS, type Tab, withMessage } from "./tabs.ts";
-import type { Address, Answer, HistoryEntry, LinearIssue, Message, Snapshot } from "./types.ts";
+import { countIn, findMessage, inTab, type Lists, messagesIn, TABS, type Tab, withMessage } from "./tabs.ts";
+import type { Address, Answer, HistoryEntry, InboxDelta, LinearIssue, Message, Snapshot } from "./types.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 /** How long a finished message takes to slide away: `hci-leave` in the CSS. */
@@ -183,6 +185,12 @@ function useWide(): boolean {
 	return wide;
 }
 
+/** Whether `lists` have `message` as it is, or as it became since. */
+function tells(lists: Lists, message: Message): boolean {
+	const listed = findMessage(lists, message.id);
+	return listed !== undefined && listed.version >= message.version;
+}
+
 export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const read = held.can.read;
 	const write = held.can.write;
@@ -191,8 +199,28 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const detailAction = useAction(held);
 	const mutate = useAction(held);
 
-	const [snap, setSnap] = useState<Snapshot | undefined>();
-	const [snapError, setSnapError] = useState<string | undefined>();
+	const live = held.data.inbox as Snapshot | null;
+	/** The lists as the server last told them: they stay in view while it can't be reached. */
+	const [told, setTold] = useState<Lists | undefined>();
+	if (live?.ok && live !== told) setTold(live);
+	/** Messages the person changed, as the server answered: shown until the lists tell them too. */
+	const [ahead, setAhead] = useState<ReadonlyMap<string, Message>>(new Map());
+	const snap = useMemo(() => {
+		if (told === undefined) return undefined;
+		return [...ahead.values()].reduce(
+			(lists, message) => (tells(lists, message) ? lists : withMessage(lists, message)),
+			told,
+		);
+	}, [told, ahead]);
+	useEffect(() => {
+		if (told === undefined) return;
+		setAhead((before) => {
+			const still = [...before].filter(([, message]) => !tells(told, message));
+			return still.length === before.size ? before : new Map(still);
+		});
+	}, [told]);
+	const offline = live !== null && !live.ok;
+	const snapError = offline ? live.error : listAction.error;
 	const [tab, setTab] = useState<Tab>("pending");
 	const [search, setSearch] = useState("");
 	const [selectedId, setSelectedId] = useState<string | undefined>();
@@ -217,31 +245,14 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		mainRef.current?.scrollTo(0, 0);
 	}, [selectedId]);
 
-	const pollList = useEffectEvent(async () => {
-		if (read === undefined) return;
-		const result = await listAction.overlap((ctx) => read.snapshot({}, ctx));
-		if (result.kind === "done") {
-			const next = result.value as Snapshot;
-			if (next !== null && typeof next === "object" && next.ok === true) {
-				setSnap(next);
-				setSnapError(undefined);
-			} else if (next !== null && typeof next === "object" && next.ok === false) {
-				setSnapError(next.error);
-			} else {
-				setSnapError("hc-inbox sent an unreadable snapshot");
-			}
-		} else if (result.kind === "failed") {
-			setSnapError(result.error);
-		}
-	});
-
-	const pollDetail = useEffectEvent(async () => {
+	const loadDetail = useEffectEvent(async () => {
 		const id = selectedRef.current;
 		if (read === undefined || id === undefined) return;
 		const result = await detailAction.overlap((ctx) => read.message({ id }, ctx));
 		if (result.kind === "done") {
 			if (selectedRef.current === id) {
-				setDetail(result.value as Message);
+				const full = result.value as Message;
+				setDetail((now) => withFull(now, full));
 				setDetailError(undefined);
 			}
 		} else if (result.kind === "failed") {
@@ -249,15 +260,9 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		}
 	});
 
-	useEffect(() => {
-		void pollList();
-		const timer = setInterval(() => void pollList(), 1800);
-		return () => clearInterval(timer);
-	}, []);
-
 	/** The message as the list has it, shown at once: only its history is still to come. */
 	const listed = useEffectEvent((id: string | undefined): Message | undefined =>
-		snap?.ok ? [...snap.pending, ...snap.triage, ...snap.done].find((entry) => entry.id === id) : undefined,
+		snap === undefined || id === undefined ? undefined : findMessage(snap, id),
 	);
 
 	// Before the page paints, so that no message is seen under another's selection.
@@ -267,11 +272,40 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	}, [selectedId]);
 
 	useEffect(() => {
-		if (selectedId === undefined) return;
-		void pollDetail();
-		const timer = setInterval(() => void pollDetail(), 2000);
-		return () => clearInterval(timer);
+		if (selectedId !== undefined) void loadDetail();
 	}, [selectedId]);
+
+	// A read that failed while the server was away is made again once the lists are told anew.
+	const retryDetail = useEffectEvent(() => {
+		if (detailError !== undefined) void loadDetail();
+	});
+	useEffect(() => {
+		if (told !== undefined) retryDetail();
+	}, [told]);
+
+	// Events are not kept for a page that lost its connection: what it missed is in the message read again.
+	const connection = useRegistry(PageConnection);
+	const connected = connection === undefined || connection === "connected";
+	const lostConnection = useRef(false);
+	useEffect(() => {
+		if (connected && lostConnection.current) {
+			setAhead(new Map());
+			void loadDetail();
+		}
+		lostConnection.current = !connected;
+	}, [connected]);
+
+	useEvents(read?.changed, ({ value }) => {
+		const delta = value as InboxDelta;
+		if (delta.kind === "purged") {
+			setAhead((before) => new Map([...before].filter(([id]) => !delta.ids.includes(id))));
+			if (selectedRef.current !== undefined && delta.ids.includes(selectedRef.current)) choose(undefined);
+			return;
+		}
+		if (delta.message.id !== selectedRef.current) return;
+		setDetail((now) => (now?.id === delta.message.id ? withUpdate(now, delta.message, delta.change) : now));
+		if (delta.payloadChanged) void loadDetail();
+	});
 
 	useEffect(() => {
 		if (selectedId === undefined) return;
@@ -289,7 +323,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	}, [notice]);
 
 	const active = useMemo(() => {
-		if (snap === undefined || !snap.ok) return [] as Message[];
+		if (snap === undefined) return [] as Message[];
 		const list = messagesIn(tab, snap);
 		const query = search.trim().toLowerCase();
 		if (query === "") return list;
@@ -316,16 +350,15 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (wide && selectedId === undefined && active.length > 0) setSelectedId(active[0]!.id);
 	}, [active, selectedId, wide]);
 
-	const refreshList = useEffectEvent(() => {
-		void pollList();
-	});
-	const refreshDetail = useEffectEvent(() => {
-		void pollDetail();
-	});
+	const refresh = () => {
+		if (read === undefined) return;
+		void listAction.overlap((ctx) => read.snapshot({}, ctx));
+		void loadDetail();
+	};
 
 	/** Shows a message the person changed as it is now, in the lists too, so auto-selection cannot pick it again. */
 	const applyChange = (message: Message) => {
-		setSnap((before) => (before?.ok ? withMessage(before, message) : before));
+		setAhead((before) => new Map(before).set(message.id, message));
 	};
 
 	/** Selects what the person picked, at once. */
@@ -375,19 +408,17 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			? firstLine(message.title)
 			: undefined;
 
+	/** Shows a changed message: in its lists, and gone on from if it left the tab. */
+	const show = (message: Message) => {
+		applyChange(message);
+		if (!inTab(tab, message) && advanceFrom(message)) return;
+		if (selectedRef.current !== message.id) return;
+		setDetail((now) => (now?.id === message.id ? withUpdate(now, message) : message));
+	};
+
 	const changed = (message: Message | undefined, text: string | undefined) => {
-		let advanced = false;
-		if (message !== undefined) {
-			applyChange(message);
-			if (!inTab(tab, message)) {
-				advanced = advanceFrom(message);
-			} else if (selectedRef.current === message.id) {
-				setDetail(message);
-			}
-		}
+		if (message !== undefined) show(message);
 		if (text !== undefined) setNotice({ text, about: noticeAbout(message) });
-		refreshList();
-		if (!advanced) refreshDetail();
 	};
 
 	const act = async (label: string, call: (ctx: Context) => Promise<unknown>) => {
@@ -395,18 +426,8 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		const result = await mutate.run(call);
 		if (result.kind === "done") {
 			const value = result.value;
-			let advanced = false;
-			if (isMessage(value)) {
-				applyChange(value);
-				if (!inTab(tab, value)) {
-					advanced = advanceFrom(value);
-				} else if (selectedRef.current === value.id) {
-					setDetail(value);
-				}
-			}
+			if (isMessage(value)) show(value);
 			setNotice({ text: label, about: isMessage(value) ? noticeAbout(value) : undefined });
-			refreshList();
-			if (!advanced) refreshDetail();
 			return value;
 		}
 		return undefined;
@@ -419,7 +440,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			choose(undefined);
 			return;
 		}
-		if (snap === undefined || !snap.ok) return;
+		if (snap === undefined) return;
 		const list = messagesIn(next, snap);
 		if (selectedId === undefined || !list.some((message) => message.id === selectedId)) {
 			choose(list[0]?.id);
@@ -498,8 +519,8 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		return <div className={c("hci-root")}>This inbox is not available to you.</div>;
 	}
 
-	const health = snap?.ok ? snap.health : undefined;
-	const suggestions = snap?.ok ? snap.suggestions : [];
+	const health = snap?.health;
+	const suggestions = snap?.suggestions ?? [];
 	const detailUrl = safeHref(detail?.url);
 	const linearUrl = safeHref(detail?.linear?.url);
 	const linearProjects = health?.linear_projects ?? [];
@@ -513,22 +534,17 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 					<div>
 						<div className={c("hci-brand")}>HC Inbox</div>
 						<div className={c("hci-sub")}>
-							{snapError !== undefined ? (
+							{offline ? (
 								<span className={c("hci-status hci-status-bad")}>offline</span>
+							) : live === null ? (
+								<span className={c("hci-status")}>connecting…</span>
 							) : (
 								<span className={c("hci-status hci-status-ok")}>live</span>
 							)}
 							{health !== undefined && <span> · v{health.version}</span>}
 						</div>
 					</div>
-					<button
-						type="button"
-						className={c("hci-btn hci-btn-small")}
-						onClick={() => {
-							void refreshList();
-							void refreshDetail();
-						}}
-					>
+					<button type="button" className={c("hci-btn hci-btn-small")} onClick={refresh}>
 						Refresh
 					</button>
 				</div>
@@ -543,7 +559,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 							onClick={() => chooseTab(name)}
 						>
 							<span>{title}</span>
-							{snap?.ok && <span className={c("hci-tab-count")}>{countIn(name, snap)}</span>}
+							{snap !== undefined && <span className={c("hci-tab-count")}>{countIn(name, snap)}</span>}
 						</button>
 					))}
 				</div>
@@ -560,7 +576,11 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 					{snapError !== undefined && <div className={c("hci-error hci-list-error")}>{snapError}</div>}
 					{active.length === 0 ? (
 						<div className={c("hci-empty")}>
-							{search.trim() === "" ? TABS.find((entry) => entry.tab === tab)?.empty : "Nothing found."}
+							{snap === undefined
+								? snapError === undefined && "Loading…"
+								: search.trim() === ""
+									? TABS.find((entry) => entry.tab === tab)?.empty
+									: "Nothing found."}
 						</div>
 					) : (
 						active.map((message) => {
@@ -606,7 +626,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 							);
 						})
 					)}
-					{tab === "all" && snap?.ok && countIn("all", snap) > messagesIn("all", snap).length && (
+					{tab === "all" && snap !== undefined && countIn("all", snap) > messagesIn("all", snap).length && (
 						<div className={c("hci-list-note")}>Older finished messages aren't listed or searched.</div>
 					)}
 				</div>

@@ -1,7 +1,20 @@
-// The inbox kind (`ian.hc-inbox.inbox`): one seeded thing whose view is the live hc-inbox web UI. Read grants the
-// snapshot and review reads; Write grants everything the person can do to a message (answer, reply, finish, dismiss,
+// The inbox kind (`ian.hc-inbox.inbox`): one seeded thing whose view is the live hc-inbox web UI. Read grants the live
+// lists (`inbox`), what happens to messages (`changed`) and the snapshot and review reads; Write grants everything the person can do to a message (answer, reply, finish, dismiss,
 // forward, Linear, review decisions). Data only: every facet imports it.
-import { arr, bool, int, method, obj, opt, participant, str, unknown, viewer } from "@earendil-works/pi-roam/v1";
+import {
+	arr,
+	bool,
+	int,
+	lit,
+	method,
+	obj,
+	opt,
+	participant,
+	str,
+	union,
+	unknown,
+	viewer,
+} from "@earendil-works/pi-roam/v1";
 import { messages } from "./messages.ts";
 import { hcInboxPlugin } from "./plugin.ts";
 
@@ -15,8 +28,20 @@ const AnswerInput = obj({
 	note: opt(str()),
 });
 
-/** The inbox: external hc-inbox data, read and acted on through the server's Unix socket. */
-export const InboxKind = hcInboxPlugin.thing("inbox", {
+/** What the server told of a message, without its payload and history, or of messages it deleted for good. */
+export const InboxChange = union([
+	obj({
+		kind: lit("message"),
+		seq: int(),
+		change: unknown(),
+		message: unknown(),
+		/** The payload is another one now: read the message again for it. */
+		payloadChanged: opt(bool()),
+	}),
+	obj({ kind: lit("purged"), seq: int(), ids: arr(str()) }),
+]);
+
+const InboxKindV1 = hcInboxPlugin.thing("inbox", {
 	version: 1,
 	state: {},
 	methods: {
@@ -76,3 +101,15 @@ export const InboxKind = hcInboxPlugin.thing("inbox", {
 	},
 	seed: { name: "HC Inbox", input: {} },
 });
+
+/**
+ * The inbox: external hc-inbox data, read and acted on through the server's Unix socket. Version 2 follows the server's
+ * event stream: version 1's holders had to ask for `snapshot` again and again.
+ */
+export const InboxKind = InboxKindV1.evolve((e) =>
+	e
+		/** What `snapshot` answers, live: `null` until the server was first asked. */
+		.addState("inbox", unknown())
+		.addEvent("changed", InboxChange)
+		.changeTick("read", { gives: ["inbox", "changed", "snapshot", "message", "review", "readPath"] }),
+);

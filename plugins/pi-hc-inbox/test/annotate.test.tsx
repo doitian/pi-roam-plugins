@@ -3,13 +3,13 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type JsonValue } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn } from "@earendil-works/pi-roam/v1/testing/page";
+import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent } from "@testing-library/dom";
 import { InboxKind, InboxView } from "../contract.ts";
-import type { Message } from "../types.ts";
+import type { InboxDelta, Message, Snapshot } from "../types.ts";
 import inboxWeb from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -30,6 +30,15 @@ const message: Message = {
 	history: [],
 	created: "2026-01-01T00:00:00Z",
 	updated: "2026-01-01T00:00:00Z",
+};
+const lists: Snapshot = {
+	ok: true,
+	health: { version: "1", last_seq: 1, counts: { new: 0, triage: 0, pending: 1, done: 0 } },
+	pending: [message],
+	triage: [],
+	done: [],
+	suggestions: [],
+	at: 0,
 };
 const file = { kind: "file", root: "/tmp", rel: "plan.md", name: "plan.md", text, size: text.length };
 
@@ -53,16 +62,10 @@ beforeEach(async () => {
 				things: [{ thing: inbox, kind: InboxKind.name, name: "HC Inbox", ticks: ["read", "write"] }],
 			},
 			serve: [
-				standIn(InboxKind, () => ({
-					snapshot: async () => ({
-						ok: true,
-						health: { version: "1", last_seq: 1, counts: { new: 0, triage: 0, pending: 1, done: 0 } },
-						pending: [message],
-						triage: [],
-						done: [],
-						suggestions: [],
-						at: 0,
-					}),
+				standIn(InboxKind, ({ self }) => ({
+					inbox: () => standInValue(lists as unknown as JsonValue).watch(self),
+					changed: () => self.events<InboxDelta>(),
+					snapshot: async () => lists,
 					message: async () => message,
 					review: async () => ({ ...file, truncated: false, markdown: true, binary: false }),
 					reply: async (args: { text: string; finish?: boolean }) => {
