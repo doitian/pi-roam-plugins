@@ -1,6 +1,7 @@
 // The inbox kind (`ian.hc-inbox.inbox`): one seeded thing whose view is the live hc-inbox web UI. Read grants the live
-// lists (`inbox`), what happens to messages (`changed`) and the snapshot and review reads; Write grants everything the person can do to a message (answer, reply, finish, dismiss,
-// forward, Linear, review decisions). Data only: every facet imports it.
+// lists (`inbox`), how many messages wait (`waiting`), what happens to messages (`changed`) and the snapshot and review
+// reads; Write grants everything the person can do to a message (answer, reply, finish, dismiss, forward, Linear, review
+// decisions). Data only: every facet imports it.
 import {
 	arr,
 	bool,
@@ -14,6 +15,7 @@ import {
 	union,
 	unknown,
 	viewer,
+	whileFollowed,
 } from "@earendil-works/pi-roam/v1";
 import { messages } from "./messages.ts";
 import { hcInboxPlugin } from "./plugin.ts";
@@ -102,14 +104,25 @@ const InboxKindV1 = hcInboxPlugin.thing("inbox", {
 	seed: { name: "HC Inbox", input: {} },
 });
 
-/**
- * The inbox: external hc-inbox data, read and acted on through the server's Unix socket. Version 2 follows the server's
- * event stream: version 1's holders had to ask for `snapshot` again and again.
- */
-export const InboxKind = InboxKindV1.evolve((e) =>
+/** Version 2 follows the server's event stream: version 1's holders had to ask for `snapshot` again and again. */
+const InboxKindV2 = InboxKindV1.evolve((e) =>
 	e
 		/** What `snapshot` answers, live: `null` until the server was first asked. */
 		.addState("inbox", unknown())
 		.addEvent("changed", InboxChange)
 		.changeTick("read", { gives: ["inbox", "changed", "snapshot", "message", "review", "readPath"] }),
+);
+
+/**
+ * The inbox: external hc-inbox data, read and acted on through the server's Unix socket. Version 3 sends the lists only
+ * to those who follow them, so that the rail's badge holds the inbox for one number.
+ */
+export const InboxKind = InboxKindV2.evolve((e) =>
+	e
+		.state("inbox", whileFollowed(unknown()))
+		/** How many messages wait for the person; the last known number while the server can't be reached. */
+		.addState("waiting", int())
+		.changeTick("read", {
+			gives: ["inbox", "waiting", "changed", "snapshot", "message", "review", "readPath"],
+		}),
 );

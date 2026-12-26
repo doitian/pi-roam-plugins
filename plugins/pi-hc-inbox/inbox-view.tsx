@@ -4,7 +4,8 @@
 // act through the server; what they answer shows at once.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { PageConnection, useAction, useEvents, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { PageConnection, useAction, useEvents, useRegistry, useWatch } from "@earendil-works/pi-roam/v1/web";
+import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { withFull, withUpdate } from "./detail.ts";
 import { InboxMarkdown } from "./markdown.tsx";
@@ -203,7 +204,9 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 	const detailAction = useAction(held);
 	const mutate = useAction(held);
 
-	const live = held.data.inbox as Snapshot | null;
+	/** In a pane behind another the inbox stays as it was, following nothing until it shows again. */
+	const paneShown = usePaneShown();
+	const live = useWatch(paneShown ? read?.inbox : undefined) as Snapshot | null | undefined;
 	/** The lists as the server last told them: they stay in view while it can't be reached. */
 	const [told, setTold] = useState<Lists | undefined>();
 	if (live?.ok && live !== told) setTold(live);
@@ -223,7 +226,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 			return still.length === before.size ? before : new Map(still);
 		});
 	}, [told]);
-	const offline = live !== null && !live.ok;
+	const offline = live != null && !live.ok;
 	const snapError = offline ? live.error : listAction.error;
 	const [tab, setTab] = useState<Tab>("pending");
 	const [search, setSearch] = useState("");
@@ -287,19 +290,20 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 		if (told !== undefined) retryDetail();
 	}, [told]);
 
-	// Events are not kept for a page that lost its connection: what it missed is in the message read again.
+	// Events are not kept for a page that lost its connection or a pane that didn't show: what it missed is in the
+	// message read again.
 	const connection = useRegistry(PageConnection);
-	const connected = connection === undefined || connection === "connected";
-	const lostConnection = useRef(false);
+	const hearing = paneShown && (connection === undefined || connection === "connected");
+	const missedSome = useRef(false);
 	useEffect(() => {
-		if (connected && lostConnection.current) {
+		if (hearing && missedSome.current) {
 			setAhead(new Map());
 			void loadDetail();
 		}
-		lostConnection.current = !connected;
-	}, [connected]);
+		missedSome.current = !hearing;
+	}, [hearing]);
 
-	useEvents(read?.changed, ({ value }) => {
+	useEvents(paneShown ? read?.changed : undefined, ({ value }) => {
 		const delta = value as InboxDelta;
 		if (delta.kind === "purged") {
 			setAhead((before) => new Map([...before].filter(([id]) => !delta.ids.includes(id))));
@@ -540,7 +544,7 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 						<div className={c("hci-sub")}>
 							{offline ? (
 								<span className={c("hci-status hci-status-bad")}>offline</span>
-							) : live === null ? (
+							) : live === null || told === undefined ? (
 								<span className={c("hci-status")}>connecting…</span>
 							) : (
 								<span className={c("hci-status hci-status-ok")}>live</span>

@@ -7,8 +7,11 @@ import { BACKGROUND_CONTEXT as context, type EventSource, type JsonValue } from 
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
+import type { RailRow } from "@earendil-works/pi-roam/v1/web/coding";
+import { PaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { InboxKind, InboxView } from "../contract.ts";
+import { WaitingBadge } from "../rail-badge.tsx";
 import type { HistoryEntry, InboxDelta, Message, Snapshot } from "../types.ts";
 import inboxWeb from "../web.tsx";
 
@@ -33,6 +36,7 @@ let reads: string[];
 let away: boolean;
 let seq: number;
 let inboxNow: ReturnType<typeof standInValue<JsonValue>>;
+let waitingNow: ReturnType<typeof standInValue<number>>;
 let sources: EventSource<InboxDelta>[];
 
 function snapshot(): Snapshot {
@@ -95,6 +99,7 @@ beforeEach(async () => {
 		created: at,
 		updated: at,
 	}));
+	waitingNow = standInValue<number>(3);
 	inboxNow = standInValue(snapshot() as unknown as JsonValue);
 	const unused = async () => null;
 	page = await pageStandIns(
@@ -107,6 +112,7 @@ beforeEach(async () => {
 			},
 			serve: [
 				standIn(InboxKind, ({ self }) => ({
+					waiting: () => waitingNow.watch(self),
 					inbox: () => inboxNow.watch(self),
 					changed: () => {
 						const source = self.events<InboxDelta>();
@@ -152,7 +158,7 @@ beforeEach(async () => {
 					readPath: unused,
 				})),
 			],
-			builtIns: ["things", "transcript", "mentions", "preferences"],
+			builtIns: ["things", "transcript", "mentions", "preferences", "coding"],
 			facets: [{ name: "ian.hc-inbox", facet: inboxWeb }],
 			address: `/w/${pi}/t/${inbox}?view=${InboxView}`,
 		},
@@ -356,4 +362,52 @@ it("reads a message again that couldn't be read while the server was away", asyn
 	publish(snapshot());
 	await waitFor(() => assert.match(document.querySelector(".hci-payload")?.textContent ?? "", /one/));
 	assert.ok(failure() === null);
+});
+
+it("follows nothing in a pane that doesn't show, and is up to date once it does", async () => {
+	const at = (inView: boolean) =>
+		page.render(
+			<PaneShown value={inView}>
+				<Page />
+			</PaneShown>,
+		);
+	const rows = () => [...document.querySelectorAll(".hci-row-title")].map((row) => row.textContent);
+	at(true);
+	// Drawn anew inside the pane.
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	await waitFor(() => assert.deepEqual([rows().length, shown()], [3, "First"]));
+	at(false);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const before = reads.length;
+	change({ ...messages[0]!, id: "m4", title: "Fourth" }, { event: "created" });
+	change({ ...messages.find(({ id }) => id === "m1")!, title: "First, again", version: 2 });
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.deepEqual([rows(), shown(), reads.length], [["First", "Second", "Third"], "First", before]);
+
+	at(true);
+	await waitFor(() => assert.equal(rows()[0], "Fourth"));
+	await waitFor(() => assert.equal(shown(), "First, again"));
+	assert.equal(reads.length, before + 1, "what it missed takes one read");
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows how many messages wait on its row in the rail, and nothing for none", async () => {
+	const row = {
+		kind: "thing",
+		workspace: pi,
+		thing: inbox,
+		thingKind: InboxKind.name,
+		letIn: true,
+	} as unknown as RailRow;
+	page.render(<WaitingBadge row={row} />);
+	const badge = () => document.querySelector<HTMLElement>(".hci-rail-badge");
+	await waitFor(() => assert.equal(badge()?.textContent, "3"));
+	assert.equal(badge()?.title, "3 messages wait for you");
+	waitingNow.set(1);
+	await waitFor(() => assert.equal(badge()?.title, "1 message waits for you"));
+	waitingNow.set(120);
+	await waitFor(() => assert.equal(badge()?.textContent, "99+"));
+	waitingNow.set(0);
+	await waitFor(() => assert.equal(badge()?.textContent, undefined));
+	assert.deepEqual(page.errors, []);
 });

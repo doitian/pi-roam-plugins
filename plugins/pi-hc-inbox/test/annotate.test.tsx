@@ -63,6 +63,7 @@ beforeEach(async () => {
 			},
 			serve: [
 				standIn(InboxKind, ({ self }) => ({
+					waiting: () => standInValue<number>(1).watch(self),
 					inbox: () => standInValue(lists as unknown as JsonValue).watch(self),
 					changed: () => self.events<InboxDelta>(),
 					snapshot: async () => lists,
@@ -81,7 +82,7 @@ beforeEach(async () => {
 					readPath: unused,
 				})),
 			],
-			builtIns: ["things", "transcript", "mentions", "preferences"],
+			builtIns: ["things", "transcript", "mentions", "preferences", "coding"],
 			facets: [{ name: "ian.hc-inbox", facet: inboxWeb }],
 			address: `/w/${pi}/t/${inbox}?view=${InboxView}`,
 		},
