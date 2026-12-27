@@ -36,3 +36,7 @@ The server name defaults to `$PI_SERVER_NAME`, then `default`, and the file land
 `~/.config/pi/server/<server-name>/keybindings.json` (override the root with `$PI_CONFIG_ROOT`). An existing
 `keybindings.json` is backed up first. Pi reads the file live, so later edits to the repo's `keybindings.json` apply
 without rerunning the script.
+
+## License
+
+[Mozilla Public License 2.0](LICENSE)
