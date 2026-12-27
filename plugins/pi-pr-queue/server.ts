@@ -27,6 +27,7 @@ import {
 	type Bucket,
 	EMPTY_TAB,
 	IgnoreList,
+	type Pull,
 	type Queue,
 	QueueTool,
 	ReviewQueue,
@@ -37,7 +38,7 @@ import { focusHerdr, hasHerdrTarget, readHerdr } from "./herdr.ts";
 import { applyJira, JIRA_FRESH, JiraCache, type JiraEntry, jiraKeys, serveJiraCache } from "./jira-cache.ts";
 import { prQueue } from "./plugin.ts";
 import { hasRisk, readRisks } from "./risk.ts";
-import { applyRisk, clearRisk, RiskCache, serveRiskCache } from "./risk-cache.ts";
+import { applyRisk, RiskCache, serveRiskCache } from "./risk-cache.ts";
 import { DEFAULT_SETTINGS, type Settings, usesJira } from "./settings.ts";
 import { followSettings, reportSettings, SettingsFile } from "./settings-file.ts";
 import { readGitHub, readJira, SourceError } from "./sources.ts";
@@ -151,25 +152,12 @@ export function serve(
 				const cacheReads = new Map<string, Promise<JiraEntry | undefined>>();
 				const known = new Map<string, JiraEntry>();
 				const loadedRisks = new Map<string, Promise<RiskAssessment | undefined>>();
-				const invalidated = new Set<string>();
 				const settings = followed.value;
 				let revision = 0;
-				async function invalidate(queue: Queue) {
-					const login = queue.login.toLowerCase();
-					const ids = queue.pulls
-						.filter((pr) => hasRisk(pr, settings))
-						.map((pr) => pr.id)
-						.filter((id) => !invalidated.has(`${login}:${id}`));
-					if (!ids.length) return;
-					await riskCache
-						.invalidate({ person, login, ids }, context)
-						.then(() => {
-							for (const id of ids) invalidated.add(`${login}:${id}`);
-						})
-						.catch(() => null);
-				}
-				async function assessed(queue: Queue): Promise<Queue> {
-					if (force) return clearRisk(queue);
+				async function assessed(
+					queue: Queue,
+					live: boolean,
+				): Promise<{ queue: Queue; stale: Pull[]; removed: string[] }> {
 					const login = queue.login.toLowerCase();
 					const ids = queue.pulls.filter((pr) => hasRisk(pr, settings)).map((pr) => pr.id);
 					const unread = ids.filter((id) => !loadedRisks.has(`${login}:${id}`));
@@ -184,16 +172,33 @@ export function serve(
 								rows.then((hits) => hits.get(id)),
 							);
 					}
-					const results = new Map<string, RiskAssessment>();
+					const cached = new Map<string, RiskAssessment>();
 					await Promise.all(
 						ids.map(async (id) => {
 							const assessment = await loadedRisks.get(`${login}:${id}`);
-							if (assessment) results.set(id, assessment);
+							if (assessment) cached.set(id, assessment);
 						}),
 					);
-					return applyRisk(queue, results);
+					if (!live) return { queue: applyRisk(queue, cached), stale: [], removed: [] };
+					const matched = new Map<string, RiskAssessment>();
+					const stale: Pull[] = [];
+					const removed: string[] = [];
+					for (const pr of queue.pulls) {
+						if (!hasRisk(pr, settings)) continue;
+						const hit = cached.get(pr.id);
+						if (!pr.risk) {
+							if (hit) removed.push(pr.id);
+							continue;
+						}
+						if (hit && hit.level === pr.risk.level) matched.set(pr.id, hit);
+						else stale.push(pr);
+					}
+					return { queue: applyRisk(queue, matched), stale, removed };
 				}
-				async function withCache(queue: Queue): Promise<Queue> {
+				async function withCache(
+					queue: Queue,
+					live: boolean,
+				): Promise<{ queue: Queue; stale: Pull[]; removed: string[] }> {
 					const keys = jiraKeys(queue);
 					const unread = keys.filter((key) => !cacheReads.has(key));
 					if (unread.length) {
@@ -211,18 +216,18 @@ export function serve(
 								}),
 							);
 					}
-					const [enriched] = await Promise.all([
-						assessed(queue),
+					const [riskState] = await Promise.all([
+						assessed(queue, live),
 						Promise.all(keys.map((key) => cacheReads.get(key))),
 					]);
-					return applyJira(enriched, known);
+					return { ...riskState, queue: applyJira(riskState.queue, known) };
 				}
 				complete[bucket] = 0;
 				patch(bucket, { githubLoading: true, githubError: null, riskUnavailable: false });
 				if (!current[bucket].queue) {
 					const restored = await cards.use({ person, bucket, login: account }, context).catch(() => null);
 					if (restored) {
-						const cached = await withCache(restored);
+						const { queue: cached } = await withCache(restored, false);
 						// If another tab verified a different account during the disk read, don't paint the old board.
 						if (!account || account === cached.login.toLowerCase()) {
 							patch(bucket, { queue: cached, cached: true, herdrLoading: cached.pulls.some(hasHerdrTarget) });
@@ -230,13 +235,6 @@ export function serve(
 					}
 				}
 				const before = current[bucket].queue;
-				if (force && before) {
-					patch(bucket, {
-						queue: clearRisk(before),
-						riskLoading: before.pulls.some((pr) => hasRisk(pr, settings)),
-					});
-					await invalidate(before);
-				}
 				const warm = before !== null && !before.pulls.some((pr) => pr.detailsPending);
 				let verified: string | undefined;
 				async function identify(login: string) {
@@ -263,7 +261,7 @@ export function serve(
 							// While refreshing a loaded board, keep it stable until the new GitHub results are ready.
 							if (verified !== account || (warm && before?.login === queue.login)) return;
 							const step = ++revision;
-							const cached = await withCache(queue);
+							const { queue: cached, stale } = await withCache(queue, true);
 							if (step !== revision || verified !== account) return;
 							patch(bucket, {
 								queue: cached,
@@ -273,7 +271,7 @@ export function serve(
 										(pr.jira && !pr.jira.status && !pr.jira.missing) ||
 										(pr.detailsPending && usesJira(pr.repo, settings)),
 								),
-								riskLoading: cached.pulls.some((pr) => hasRisk(pr, settings) && !pr.risk),
+								riskLoading: stale.length > 0,
 								herdr: null,
 								herdrLoading: cached.pulls.some(hasHerdrTarget),
 							});
@@ -297,7 +295,7 @@ export function serve(
 				}
 
 				++revision;
-				const queue = await withCache(base);
+				const { queue, stale: riskTargets, removed } = await withCache(base, true);
 				if (queue.login.toLowerCase() !== account) {
 					patch(bucket, { githubLoading: false });
 					return;
@@ -307,7 +305,6 @@ export function serve(
 					(key) => force || checkedAt - (known.get(key)?.checkedAt ?? -Infinity) >= JIRA_FRESH,
 				);
 				const jiraLoading = keys.length > 0;
-				const riskTargets = queue.pulls.filter((pr) => hasRisk(pr, settings) && !pr.risk);
 				const riskLoading = riskTargets.length > 0;
 				const herdrLoading = queue.pulls.some(hasHerdrTarget);
 				patch(bucket, {
@@ -333,10 +330,13 @@ export function serve(
 				const snapshot = { ...base, pulls: base.pulls.map(({ risk: _risk, gateReviews: _reviews, ...pr }) => pr) };
 				await Promise.all([
 					cards.put({ person, bucket, queue: snapshot }, context).catch(() => null),
+					removed.length > 0 &&
+						riskCache
+							.invalidate({ person, login: queue.login.toLowerCase(), ids: removed }, context)
+							.catch(() => null),
 					riskLoading &&
 						(async () => {
 							try {
-								if (force) await invalidate(queue);
 								const { results, unavailable } = await risks(riskTargets, queue.login, undefined, settings);
 								if (results.length)
 									await riskCache

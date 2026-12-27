@@ -94,7 +94,3 @@ export function applyRisk(queue: Queue, results: ReadonlyMap<string, RiskAssessm
 		}),
 	};
 }
-
-export function clearRisk(queue: Queue): Queue {
-	return { ...queue, pulls: queue.pulls.map(({ risk: _old, ...pr }) => pr) };
-}

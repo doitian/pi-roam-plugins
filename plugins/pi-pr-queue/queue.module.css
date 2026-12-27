@@ -233,7 +233,7 @@ button.tab[aria-selected="true"] .tabCount {
 .board {
 	display: grid;
 	grid-auto-flow: column;
-	grid-auto-columns: minmax(min(17.5rem, 90%), 1fr);
+	grid-auto-columns: min(17.5rem, 90%);
 	align-items: start;
 	gap: 12px;
 	overflow-x: auto;

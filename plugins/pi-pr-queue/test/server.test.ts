@@ -401,19 +401,26 @@ it("scopes card snapshots by owner and tab, and purges them after 30 days of ina
 });
 
 it(
-	"caches found risk assessments across reload and invalidates them on manual refresh without losing Jira",
+	"caches risk assessments across reload and manual refresh, refetching only when the level label changes",
 	{ timeout: 15_000 },
 	async () => {
 		let calls = 0;
 		const h = "approved" as const;
-		let result: "L4" | "L5" | null = "L4";
+		let label: "L4" | "L5" | null = "L4";
 		let waitJira: Promise<void> | undefined;
 		const server = defineFacet((host) =>
 			serve(host, {
 				follow,
 				github: async () => ({
 					...queue,
-					pulls: [{ ...pr, jira: { key: "ABC-421", status: null }, gateReviews: { L4: h, L5: "changes" } }],
+					pulls: [
+						{
+							...pr,
+							jira: { key: "ABC-421", status: null },
+							...(label ? { risk: { level: label } } : {}),
+							gateReviews: { L4: h, L5: "changes" },
+						},
+					],
 				}),
 				jira: async () => {
 					await waitJira;
@@ -427,8 +434,9 @@ it(
 						[pr.id],
 					);
 					calls++;
+					const level = pulls[0]?.risk?.level;
 					return {
-						results: result ? [{ id: pr.id, assessment: { level: result, commentId: String(calls) } }] : [],
+						results: level ? [{ id: pr.id, assessment: { level, commentId: String(calls) } }] : [],
 						unavailable: false,
 					};
 				},
@@ -446,16 +454,17 @@ it(
 					try {
 						const riskFirst = await until(
 							feed.mine,
-							(tab) => tab.queue?.pulls[0]?.risk?.level === "L4",
+							(tab) => tab.queue?.pulls[0]?.risk?.commentId === "1",
 							within("risk before Jira", ctx),
 						);
 						assert.equal(riskFirst.jiraLoading, true);
+						assert.equal(riskFirst.queue?.pulls[0]?.risk?.level, "L4");
 						assert.equal(riskFirst.queue?.pulls[0]?.gateReviews?.L4, "approved");
 					} finally {
 						gate.resolve();
 						await loading;
 					}
-					assert.equal(feed.mine.value.queue?.pulls[0]?.risk?.level, "L4");
+					assert.deepEqual(feed.mine.value.queue?.pulls[0]?.risk, { level: "L4", commentId: "1" });
 					assert.equal(feed.mine.value.queue?.pulls[0]?.jira?.status, "Testing");
 				},
 				context,
@@ -467,15 +476,19 @@ it(
 					const feed = await ctx.get(ReviewQueue, {});
 					await feed.load({ bucket: "mine", force: false }, ctx);
 					assert.equal(calls, 1, "cache hit does not scan GitHub comments again");
-					assert.equal(feed.mine.value.queue?.pulls[0]?.risk?.level, "L4");
-					result = "L5";
+					assert.deepEqual(feed.mine.value.queue?.pulls[0]?.risk, { level: "L4", commentId: "1" });
 					await feed.load({ bucket: "mine", force: true }, ctx);
-					assert.equal(calls, 2);
-					assert.equal(feed.mine.value.queue?.pulls[0]?.risk?.level, "L5");
+					assert.equal(calls, 1, "manual refresh does not refetch when the level label is unchanged");
+					assert.deepEqual(feed.mine.value.queue?.pulls[0]?.risk, { level: "L4", commentId: "1" });
+					label = "L5";
+					await feed.load({ bucket: "mine", force: true }, ctx);
+					assert.equal(calls, 2, "refetches comment link when the level label changes");
+					assert.deepEqual(feed.mine.value.queue?.pulls[0]?.risk, { level: "L5", commentId: "2" });
 					assert.equal(feed.mine.value.queue?.pulls[0]?.gateReviews?.L5, "changes");
 					assert.equal(feed.mine.value.queue?.pulls[0]?.jira?.status, "Testing");
-					result = null;
+					label = null;
 					await feed.load({ bucket: "mine", force: true }, ctx);
+					assert.equal(calls, 2, "removing the level label does not scan comments");
 					assert.equal(feed.mine.value.queue?.pulls[0]?.risk, undefined);
 				},
 				context,
@@ -486,7 +499,7 @@ it(
 				async (ctx) => {
 					const feed = await ctx.get(ReviewQueue, {});
 					await feed.load({ bucket: "mine", force: false }, ctx);
-					assert.equal(calls, 4, "no assessment found is not cached");
+					assert.equal(calls, 2, "removed label stays cleared without scanning comments");
 					assert.equal(feed.mine.value.queue?.pulls[0]?.risk, undefined);
 				},
 				context,

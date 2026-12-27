@@ -23,20 +23,23 @@ const details: Details = {
 const ref = { id: pr.id, repo: pr.repo, number: pr.number, requested: true, mine: false };
 const submitted = { state: "COMMENTED", submittedAt: "2026-12-25T00:00:00Z" };
 
-it("includes direct requests or prior reviews in every Acme-Co repo, but not team-only requests", () => {
+it("includes direct requests or unapproved prior reviews in every Acme-Co repo, but not team-only requests or already approved PRs", () => {
 	for (const repo of [ref.repo, "ACME-co/infra"]) {
 		const target = { ...ref, repo };
 		const team = {
 			...details,
 			reviewRequests: { nodes: [{ requestedReviewer: { slug: "reviewers", organization: { login: "Acme-Co" } } }] },
 		};
-		const reviewed = { reviews: { nodes: [{ ...submitted, state: "APPROVED" }] } };
+		const commented = { reviews: { nodes: [submitted] } };
+		const approved = { reviews: { nodes: [{ ...submitted, state: "APPROVED" }] } };
 		assert.equal(toPull(details, target, "ian", settings)?.request, "Direct request");
 		assert.equal(toPull(details, target, "ian", settings)?.author, "someone");
 		assert.equal(toPull(team, target, "ian", settings), null);
-		assert.equal(toPull({ ...team, ...reviewed }, target, "ian", settings)?.request, "Previously reviewed");
-		const unrequested = { ...details, ...reviewed, reviewRequests: { nodes: [] } };
-		assert.equal(toPull(unrequested, { ...target, requested: false }, "ian", settings)?.review, "approved");
+		assert.equal(toPull({ ...team, ...commented }, target, "ian", settings)?.request, "Previously reviewed");
+		assert.equal(toPull({ ...team, ...approved }, target, "ian", settings), null);
+		const unrequested = { ...details, ...approved, reviewRequests: { nodes: [] } };
+		assert.equal(toPull(unrequested, { ...target, requested: false }, "ian", settings), null);
+		assert.equal(toPull({ ...details, ...approved }, target, "ian", settings)?.request, "Re-requested directly");
 		assert.equal(
 			toPull({ ...details, reviewRequests: { nodes: [] } }, { ...target, mine: true }, "ian", settings)?.bucket,
 			"mine",
@@ -71,10 +74,11 @@ it("does not turn a dismissed review into an approval", () => {
 	assert.equal(row?.ci, "pass");
 });
 
-it("reports required reviewers' formal decisions separately from overall approval", () => {
+it("reports required reviewers' formal decisions and level: risk labels separately from overall approval", () => {
 	const pull = toPull(
 		{
 			...details,
+			labels: { nodes: [{ name: "bug" }, { name: "level:L4" }] },
 			latestOpinionatedReviews: { nodes: [{ state: "APPROVED" }] },
 			gate_L4: { nodes: [{ state: "DISMISSED" }] },
 			gate_L5: { nodes: [{ state: "CHANGES_REQUESTED" }] },
@@ -84,6 +88,7 @@ it("reports required reviewers' formal decisions separately from overall approva
 		settings,
 	);
 	assert.equal(pull?.review, "approved");
+	assert.deepEqual(pull?.risk, { level: "L4" });
 	assert.deepEqual(pull?.gateReviews, { L4: "dismissed", L5: "changes" });
 	const gates = toPull(
 		{ ...details, gate_L4: { nodes: [] }, gate_L5: { nodes: [{ state: "APPROVED" }] } },
@@ -92,6 +97,7 @@ it("reports required reviewers' formal decisions separately from overall approva
 		settings,
 	);
 	assert.deepEqual(gates?.gateReviews, { L4: "not-approved", L5: "approved" });
+	assert.equal(gates?.risk, undefined);
 });
 
 it("chooses ticket refs from title or branch over body links, and skips ambiguous body links", () => {
@@ -265,11 +271,19 @@ it("matches a guided review by its exact name, current linked worktree and GitHu
 		state: "live",
 		status: "working",
 	};
-	const reviewTerminals = [
+	const reviewTerminals: Terminal[] = [
 		reviewTerm,
 		{ ...reviewTerm, address: "vps/t8" },
 		{ ...reviewTerm, address: "t9" },
 		{ ...reviewTerm, address: "t10", name: `${guided}-backup` },
+		{ address: "t11", cwd: `/worktrees/web-app/${guided}`, agent: "pi", state: "live", status: "done" },
+		{
+			address: "t12",
+			cwd: `/worktrees/web-app/${guided}-backup`,
+			agent: "pi",
+			state: "live",
+			status: "done",
+		},
 	];
 	const calls: string[][] = [];
 	const command: Command = async <T>(name: Parameters<Command>[0], args: string[]) => {
@@ -278,7 +292,8 @@ it("matches a guided review by its exact name, current linked worktree and GitHu
 		if (args[0] === "ls") return { terminals: reviewTerminals } as T;
 		if (args[0] === "get") {
 			const item = reviewTerminals.find((term) => term.address === args[1]);
-			return { ...item, foreground: { cwd: `/tree/${item?.address.replace("/", "-")}` } } as T;
+			const cwd = item?.address === "t11" ? item.cwd : `/tree/${item?.address.replace("/", "-")}`;
+			return { ...item, name: item?.name ?? null, foreground: { cwd } } as T;
 		}
 		const cwd = args[args.indexOf("--cwd") + 1];
 		const common = `${cwd}/.git`;
@@ -293,11 +308,11 @@ it("matches a guided review by its exact name, current linked worktree and GitHu
 	const boards = await readHerdr([other, sameNumber], command);
 	assert.deepEqual(
 		boards.rows.map((row) => row.agents.map((agent) => agent.terminal)),
-		[["t7"], ["vps/t8"]],
+		[["t7", "t11"], ["vps/t8"]],
 	);
 	assert.equal(
 		calls.filter((args) => args[1] === "get").length,
-		3,
+		4,
 		"don't recheck shared candidates or prefix matches",
 	);
 	assert.ok(calls.some((args) => args.includes("/tree/vps-t8") && args.includes("--on") && args.includes("vps")));

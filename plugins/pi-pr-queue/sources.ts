@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Bucket, Opinion, Pull, Queue, RiskLevel } from "./contract.ts";
 import type { JiraResult } from "./jira-cache.ts";
+import { parseRiskLabel } from "./risk.ts";
 import { DEFAULT_SETTINGS, inOrg, type Settings, usesJira } from "./settings.ts";
 
 const repoPattern = /^[a-z\d-]+\/[a-z\d._-]+$/i;
@@ -68,12 +69,20 @@ function ref(repo: string, number: number): Ref {
 interface SearchPage {
 	total_count: number;
 	incomplete_results: boolean;
-	items: { number: number; repository_url: string; title: string; draft?: boolean; updated_at: string }[];
+	items: {
+		number: number;
+		repository_url: string;
+		title: string;
+		draft?: boolean;
+		updated_at: string;
+		labels?: { name?: string }[];
+	}[];
 }
 interface SearchHit extends Ref {
 	title: string;
 	draft: boolean;
 	updatedAt: string;
+	labels: string[];
 }
 interface Review {
 	state: string;
@@ -97,6 +106,7 @@ export interface Details extends Gates {
 	reviewDecision: string | null;
 	reviewRequests: { nodes: { requestedReviewer: Reviewer | null }[] };
 	latestOpinionatedReviews: { nodes: { state: string }[] };
+	labels?: { nodes: ({ name: string } | null)[] } | null;
 	reviews: { nodes: Review[] };
 	commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
 }
@@ -146,7 +156,10 @@ export function toPull(pr: Details, candidate: Candidate, login: string, setting
 	const formal = submitted.findLast((review) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state));
 	const ours = inOrg(candidate.repo, settings);
 	if (!mine && !direct) {
-		if (ours ? submitted.length === 0 : !candidate.requested || teams.length === 0 || formal?.state === "APPROVED") {
+		if (
+			formal?.state === "APPROVED" ||
+			(ours ? submitted.length === 0 : !candidate.requested || teams.length === 0)
+		) {
 			return null;
 		}
 	}
@@ -175,6 +188,9 @@ export function toPull(pr: Details, candidate: Candidate, login: string, setting
 		rollup === "SUCCESS" ? "pass" : rollup === "FAILURE" || rollup === "ERROR" ? "fail" : rollup ? "pending" : "none";
 	const ticket = ticketKey(pr, settings);
 	const key = usesJira(candidate.repo, settings) ? ticket : null;
+	const riskLevel = ours
+		? parseRiskLabel(pr.labels?.nodes.flatMap((label) => (label?.name ? [label.name] : [])) ?? [])
+		: undefined;
 	return {
 		id: candidate.id,
 		repo: candidate.repo,
@@ -184,6 +200,7 @@ export function toPull(pr: Details, candidate: Candidate, login: string, setting
 		ci,
 		bucket: mine ? "mine" : "review",
 		...(!mine && pr.author?.login ? { author: pr.author.login } : {}),
+		...(riskLevel ? { risk: { level: riskLevel } } : {}),
 		...(ours
 			? {
 					gateReviews: Object.fromEntries(
@@ -218,6 +235,7 @@ const pullFields = `number title state isDraft updatedAt headRefName body author
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}`;
 const gateFields = ({ riskReviewers }: Settings) =>
 	[
+		"labels(first:100){nodes{name}}",
 		...Object.entries(riskReviewers).map(
 			([level, { login }]) =>
 				`gate_${level}:reviews(last:1,author:${JSON.stringify(login)},states:[APPROVED,CHANGES_REQUESTED,DISMISSED]){nodes{state}}`,
@@ -277,6 +295,7 @@ export async function readGitHub(
 				title: item.title,
 				draft: item.draft === true,
 				updatedAt: item.updated_at,
+				labels: item.labels?.flatMap((label) => (label?.name ? [label.name] : [])) ?? [],
 			})),
 		);
 	}
@@ -293,9 +312,10 @@ export async function readGitHub(
 	});
 	if (bucket === "mine") {
 		for (const hit of await search(`author:${login}`)) {
-			const { repo, id, number, title, draft, updatedAt } = hit;
+			const { repo, id, number, title, draft, updatedAt, labels } = hit;
 			candidates.set(id, { repo, id, number, mine: true, requested: false });
 			const ticket = ticketKey({ title, headRefName: "", body: "" }, settings);
+			const riskLevel = inOrg(repo, settings) ? parseRiskLabel(labels) : undefined;
 			shown.set(id, {
 				updatedAt,
 				pull: {
@@ -313,6 +333,7 @@ export async function readGitHub(
 					copilot: false,
 					ticket,
 					jira: usesJira(repo, settings) && ticket ? { key: ticket, status: null } : null,
+					...(riskLevel ? { risk: { level: riskLevel } } : {}),
 				},
 			});
 		}

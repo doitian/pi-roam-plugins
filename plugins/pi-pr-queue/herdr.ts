@@ -83,16 +83,27 @@ function githubRepo(remote: string): string | null {
 	return /^[a-z\d-]+\/[a-z\d._-]+$/i.test(repo) ? repo.toLowerCase() : null;
 }
 
-/** Verify a named review terminal is actually inside a linked Git worktree, not merely a same-named folder. */
-async function reviewRepo(term: Terminal, command: Command): Promise<string | null> {
+function hasPathSegment(path: string | undefined, segment: string): boolean {
+	return typeof path === "string" && path.split(/[/\\]/).includes(segment);
+}
+
+function matchesReview(term: Pick<Terminal, "name" | "cwd">, expected: string): boolean {
+	return term.name === expected || hasPathSegment(term.cwd, expected);
+}
+
+/** Verify a review terminal is actually inside a linked Git worktree, not merely a same-named folder. */
+async function reviewRepo(term: Terminal, expected: string, command: Command): Promise<string | null> {
 	try {
-		const current = await command<{ state?: string; name?: string; cwd?: string; foreground?: { cwd?: string } }>(
-			"hc",
-			["get", term.address],
-		);
-		if (current.state !== "live" || current.name !== term.name) return null;
+		const current = await command<{
+			state?: string;
+			name?: string | null;
+			cwd?: string;
+			foreground?: { cwd?: string };
+		}>("hc", ["get", term.address]);
+		if (current.state !== "live") return null;
 		const cwd = current.foreground?.cwd ?? current.cwd ?? term.cwd;
 		if (!cwd || cwd.includes("\0") || (!posix.isAbsolute(cwd) && !win32.isAbsolute(cwd))) return null;
+		if (current.name !== expected && !hasPathSegment(cwd, expected)) return null;
 		const machine = term.address.includes("/") ? (term.address.split("/")[0] ?? "") : "";
 		const prefix = [
 			"exec",
@@ -132,15 +143,17 @@ async function matchedAgents(
 	worktrees: Map<string, Promise<string | null>>,
 ): Promise<Agent[]> {
 	if (pr.bucket === "mine") return agentsFor(pr.ticket ?? "", terminals);
+	const expected = `guided-review-pr-${pr.number}`;
 	const matches = await Promise.all(
 		terminals.flatMap((term) => {
-			if (term.name !== `guided-review-pr-${pr.number}`) return [];
+			if (!matchesReview(term, expected)) return [];
 			const agent = liveAgent(term);
 			if (!agent) return [];
-			let check = worktrees.get(term.address);
+			const cacheKey = `${term.address}\0${expected}`;
+			let check = worktrees.get(cacheKey);
 			if (!check) {
-				check = reviewRepo(term, command);
-				worktrees.set(term.address, check);
+				check = reviewRepo(term, expected, command);
+				worktrees.set(cacheKey, check);
 			}
 			return [check.then((repo) => (repo === pr.repo.toLowerCase() ? agent : null))];
 		}),

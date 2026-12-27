@@ -4,18 +4,26 @@ import { type Command, run } from "./sources.ts";
 
 const pageSize = 25;
 const maxPages = 40;
-const heading = /^ {0,3}#{1,6}\s+[^\p{L}\p{N}]*PR\s+Risk\s+Assessment\b(.*)$/iu;
-const headingLevel = /^(?:\s|[*_`]|[—–:-])*(?:(?:update|risk|level)\b(?:\s|[*_`]|[—–:-])*)*L([1-5])\b/iu;
-const levelLine = /^[\s#|>*_`+\p{S}-]*(?:risk\s+)?level[\s:|*_`—–-]*L([1-5])\b/iu;
+const heading = /^ {0,3}#{1,6}\s+[^\p{L}\p{N}]*PR\s+Risk\s+Assessment\b/iu;
+const levelLabel = /^level:\s*L?([1-5])\b/i;
 
-type Parsed = { level?: RiskLevel };
+/** Parse the risk level from PR labels starting with `level:` (highest level wins if multiple exist). */
+export function parseRiskLabel(labels: readonly string[]): RiskLevel | undefined {
+	let best = 0;
+	for (const name of labels) {
+		const match = levelLabel.exec(name.trim());
+		if (!match?.[1]) continue;
+		const level = Number(match[1]);
+		if (level > best) best = level;
+	}
+	return best ? (`L${best}` as RiskLevel) : undefined;
+}
 
-/** The heading identifies the comment; examples and old levels mentioned in prose are not the current level. */
-export function parseAssessment(body: string): Parsed | null {
+/** Identify a PR Risk Assessment comment heading outside fenced code blocks and blockquotes. */
+export function hasAssessmentHeading(body: string): boolean {
 	const lines = body.split(/\r?\n/);
 	let fence: string | undefined;
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i] ?? "";
+	for (const line of lines) {
 		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
 		if (marker?.[1]) {
 			if (!fence) fence = marker[1];
@@ -24,18 +32,9 @@ export function parseAssessment(body: string): Parsed | null {
 			continue;
 		}
 		if (fence) continue;
-		const match = heading.exec(line);
-		if (!match) continue;
-		const inHeading = headingLevel.exec(match[1] ?? "")?.[1];
-		if (inHeading) return { level: `L${inHeading}` as RiskLevel };
-		for (const detail of lines.slice(i + 1, i + 31)) {
-			if (/^\s*(?:`{3,}|~{3,})/.test(detail) || heading.test(detail)) break;
-			const found = levelLine.exec(detail)?.[1];
-			if (found) return { level: `L${found}` as RiskLevel };
-		}
-		return {};
+		if (heading.test(line)) return true;
 	}
-	return null;
+	return false;
 }
 
 export function hasRisk(pr: Pick<Pull, "repo">, settings: Settings): boolean {
@@ -46,14 +45,14 @@ interface CommentPage {
 	pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
 	nodes: ({ body: string; url: string } | null)[];
 }
-type Target = Pick<Pull, "id" | "repo" | "number">;
+type Target = Pick<Pull, "id" | "repo" | "number" | "risk">;
 export type RiskFinding = { id: string; assessment: RiskAssessment };
 export interface RiskLookup {
 	results: RiskFinding[];
 	unavailable: boolean;
 }
 
-/** Batched newest-first conversation comments, walking backwards only for PRs without a definitive result yet. */
+/** Batched newest-first conversation comments to locate the latest PR Risk Assessment comment link. */
 export async function readRisks(
 	pulls: readonly Target[],
 	login: string,
@@ -62,7 +61,9 @@ export async function readRisks(
 ): Promise<RiskLookup> {
 	const results: RiskFinding[] = [];
 	let unavailable = false;
-	let next = pulls.filter((pr) => hasRisk(pr, settings)).map((pr) => ({ pr, cursor: null as string | null }));
+	let next = pulls
+		.filter((pr): pr is Target & { risk: RiskAssessment } => hasRisk(pr, settings) && Boolean(pr.risk))
+		.map((pr) => ({ pr, cursor: null as string | null }));
 	for (let page = 0; next.length && page < maxPages; page++) {
 		const round = next;
 		next = [];
@@ -94,21 +95,20 @@ export async function readRisks(
 					}
 					for (const comment of [...comments.nodes].reverse()) {
 						if (!comment) continue;
-						const assessment = parseAssessment(comment.body);
-						if (!assessment) continue;
-						if (assessment.level) {
-							const commentId = /#issuecomment-(\d+)$/.exec(comment.url)?.[1];
-							results.push({
-								id: pr.id,
-								assessment: { level: assessment.level, ...(commentId ? { commentId } : {}) },
-							});
-						} else unavailable = true;
+						if (!hasAssessmentHeading(comment.body)) continue;
+						const commentId = /#issuecomment-(\d+)$/.exec(comment.url)?.[1];
+						results.push({
+							id: pr.id,
+							assessment: { level: pr.risk.level, ...(commentId ? { commentId } : {}) },
+						});
 						return;
 					}
 					if (comments.pageInfo.hasPreviousPage) {
 						const previous = comments.pageInfo.startCursor;
 						if (!previous || previous === cursor) unavailable = true;
 						else next.push({ pr, cursor: previous });
+					} else {
+						results.push({ id: pr.id, assessment: { level: pr.risk.level } });
 					}
 				});
 			} catch {

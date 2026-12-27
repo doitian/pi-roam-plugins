@@ -16,12 +16,12 @@ import type { Settings } from "./settings.ts";
 import { jiraLanes } from "./workflow.ts";
 
 const FEED_READ = ["mine", "review", "ignored", "settings"] as const;
-const ciText = { pass: "Passed", fail: "Failed", pending: "Pending", none: "No checks reported" };
+const ciText = { pass: "Passed", fail: "Failed", pending: "Pending", none: "N/A" };
 const reviewText = {
 	approved: "Approved",
 	changes: "Changes requested",
-	required: "Review required",
-	dismissed: "Prior review dismissed",
+	required: "Required",
+	dismissed: "Dismissed",
 	commented: "Commented · not approved",
 	none: "Not reviewed",
 };
@@ -452,7 +452,7 @@ function PullCard({
 		mine && pr.review === "approved" && pr.approvals > 0
 			? `${pr.approvals} approval${pr.approvals === 1 ? "" : "s"}`
 			: mine && pr.review === "none"
-				? "No approvals"
+				? "N/A"
 				: reviewText[pr.review];
 	const reviewTone =
 		pr.review === "approved"
