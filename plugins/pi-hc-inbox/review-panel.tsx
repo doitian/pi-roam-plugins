@@ -14,6 +14,7 @@ import {
 	useState,
 } from "react";
 import { AddedNotice, AnnotatePopup, NoteCard, type Point } from "./annotate-popup.tsx";
+import { copyText } from "./clipboard.ts";
 import { OpenReview } from "./commands.ts";
 import { useNoteHighlights } from "./highlights.ts";
 import { locateInSource, locateRendered, wordsSelected } from "./locate.ts";
@@ -27,14 +28,15 @@ import {
 	type NoteKind,
 	newNoteId,
 } from "./review-format.ts";
+import { useTouchSelection } from "./touch-selection.ts";
 import type { Message, ReviewView } from "./types.ts";
 import { type Unsent, useUnsent } from "./unsent.ts";
 import { c, type InboxHeld } from "./web-shared.ts";
 
 type RootMode = "file" | "folder" | "document" | "diff";
 
-/** Text selected to annotate, at `point`; `draft` once a comment on it is being written. */
-type Selection = Pick<Note, "quote" | "lines" | "start" | "words"> & { point: Point; draft?: string };
+/** Text selected to annotate, at `point`, `shown` as the page has it; `draft` once a comment on it is being written. */
+type Selection = Pick<Note, "quote" | "lines" | "start" | "words"> & { shown: string; point: Point; draft?: string };
 
 const KIND_LABELS: Record<NoteKind, string> = { good: "Approve", comment: "Comment", delete: "Reject" };
 
@@ -169,6 +171,8 @@ export function ReviewPanel({
 	const popupOpen = selection !== undefined || card !== undefined;
 	const choosing = popupOpen && selection?.draft === undefined;
 	const hasDraft = (selection?.draft ?? "").trim() !== "";
+	// One made by touch stays while its text is selected: a finger down is also how one scrolls.
+	const docked = selection?.point === "foot";
 	useEffect(() => {
 		if (!popupOpen || hasDraft) return;
 		const hide = () => {
@@ -184,15 +188,18 @@ export function ReviewPanel({
 			event.stopPropagation();
 			hide();
 		};
-		window.addEventListener("mousedown", press, true);
 		window.addEventListener("keydown", key, true);
+		if (docked) return () => window.removeEventListener("keydown", key, true);
+		window.addEventListener("mousedown", press, true);
+		window.addEventListener("pointerdown", press, true);
 		if (choosing) window.addEventListener("scroll", hide, true);
 		return () => {
 			window.removeEventListener("mousedown", press, true);
+			window.removeEventListener("pointerdown", press, true);
 			window.removeEventListener("keydown", key, true);
 			window.removeEventListener("scroll", hide, true);
 		};
-	}, [popupOpen, choosing, hasDraft]);
+	}, [popupOpen, choosing, hasDraft, docked]);
 
 	const openRelative = async (rel: string) => {
 		if (read === undefined) return;
@@ -226,8 +233,9 @@ export function ReviewPanel({
 		if (!canAnnotate || content === null || selected === null) return;
 		if (selected.isCollapsed) {
 			// A click on an annotated passage shows its note.
-			const note = point === undefined ? undefined : noteAt(point.x, point.y);
-			if (note !== undefined && point !== undefined) setCard({ id: note.id, point });
+			if (point === undefined || point === "foot") return;
+			const note = noteAt(point.x, point.y);
+			if (note !== undefined) setCard({ id: note.id, point });
 			return;
 		}
 		if (selected.rangeCount === 0 || view === undefined || (view.kind !== "file" && view.kind !== "document")) return;
@@ -246,6 +254,7 @@ export function ReviewPanel({
 		const rect = point === undefined ? range.getBoundingClientRect() : undefined;
 		setAdded(undefined);
 		setSelection({
+			shown: quote,
 			quote: located?.quote ?? quote,
 			lines: located?.lines,
 			start: located?.start,
@@ -254,10 +263,28 @@ export function ReviewPanel({
 		});
 	};
 
+	const writing = selection?.draft !== undefined;
+	const touched = useTouchSelection(
+		popupRef,
+		() => {
+			if (!writing) captureSelection("foot");
+		},
+		() => {
+			if (docked && !writing) setSelection(undefined);
+		},
+	);
+	/** A tap on an annotated passage shows its note; the mouse has its own way (`startSelecting`). */
+	const tapped = (event: ReactMouseEvent) => {
+		if (!touched.current || !canAnnotate || window.getSelection()?.isCollapsed === false) return;
+		if (event.target instanceof Element && event.target.closest("a, button") !== null) return;
+		const note = noteAt(event.clientX, event.clientY);
+		if (note !== undefined) setCard({ id: note.id, point: "foot" });
+	};
+
 	/** Follows a selection from its press to its release, which may be outside the document. */
 	const startSelecting = (event: ReactMouseEvent) => {
 		// A link or a button keeps its own click.
-		if (event.button !== 0) return;
+		if (event.button !== 0 || touched.current) return;
 		const pressed = event.target instanceof Element ? event.target.closest("a, button") : null;
 		const released = (up: MouseEvent) => {
 			// A press on the old selection clears it only after the release.
@@ -290,6 +317,15 @@ export function ReviewPanel({
 		setAdded({ id: note.id, text: `${KIND_LABELS[kind]} added · ${notes.length + 1} in total`, point });
 		setSelection(undefined);
 		window.getSelection()?.removeAllRanges();
+	};
+
+	/** Copies what is selected as the page shows it; it stays selected, as after the browser's own Copy. */
+	const copySelected = async () => {
+		if (selection === undefined) return;
+		const { shown, point } = selection;
+		const copied = await copyText(shown);
+		setSelection(undefined);
+		setAdded({ id: newNoteId(), text: copied ? "Copied" : "Couldn't copy: use the browser's own Copy", point });
 	};
 
 	const updateNote = (id: string, patch: Partial<Note>) => {
@@ -404,6 +440,7 @@ export function ReviewPanel({
 					className={c("hci-md hci-selectable")}
 					ref={contentRef}
 					onMouseDown={startSelecting}
+					onClick={tapped}
 					onKeyUp={captureKeys}
 				>
 					<InboxMarkdown text={file.text} />
@@ -414,6 +451,7 @@ export function ReviewPanel({
 					className={c("hci-code-wrap hci-selectable")}
 					ref={contentRef}
 					onMouseDown={startSelecting}
+					onClick={tapped}
 					onKeyUp={captureKeys}
 				>
 					<pre className={c("hci-code")}>{file.text}</pre>
@@ -551,6 +589,7 @@ export function ReviewPanel({
 								className={c("hci-md hci-selectable")}
 								ref={contentRef}
 								onMouseDown={startSelecting}
+								onClick={tapped}
 								onKeyUp={captureKeys}
 							>
 								<InboxMarkdown text={view.text} />
@@ -682,6 +721,7 @@ export function ReviewPanel({
 						draft={selection.draft}
 						onDraft={(draft) => setSelection({ ...selection, draft })}
 						onAdd={addNote}
+						onCopy={() => void copySelected()}
 						onClose={() => setSelection(undefined)}
 					/>
 				)}

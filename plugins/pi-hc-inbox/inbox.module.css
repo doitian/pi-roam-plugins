@@ -1031,6 +1031,20 @@
 	flex-direction: column;
 	min-width: 0;
 }
+/* Pi's pages leave text unselectable until a view says otherwise: all of a message can be selected and copied, but for
+   what is pressed. */
+.hci-detail {
+	-webkit-user-select: text;
+	user-select: text;
+}
+.hci-detail :is(button, select, label, summary) {
+	-webkit-user-select: none;
+	user-select: none;
+}
+.hci-detail :is(input, textarea) {
+	-webkit-user-select: text;
+	user-select: text;
+}
 .hci-detail-leaving {
 	animation: hci-leave 180ms ease-in forwards;
 }
@@ -1137,6 +1151,9 @@
 .hci-kind-comment {
 	--hci-kind: var(--hci-warning);
 }
+.hci-kind-copy {
+	--hci-kind: var(--hci-text);
+}
 .hci-kind-delete {
 	--hci-kind: var(--hci-negative);
 }
@@ -1163,6 +1180,20 @@
 .hci-pop-btn:hover,
 .hci-pop-btn:focus-visible {
 	background: var(--semantic-color-background-fill-ghost-hover, rgba(0, 0, 0, 0.05));
+}
+/* For a finger. */
+.hci-pop-docked .hci-pop-menu {
+	-webkit-user-select: none;
+	user-select: none;
+}
+/* The hint of a key. */
+.hci-pop-docked .hci-pop-actions > :first-child {
+	visibility: hidden;
+}
+.hci-pop-docked .hci-pop-btn {
+	min-height: 46px;
+	padding: 8px 14px;
+	font-size: 15px;
 }
 .hci-pop-comment {
 	display: flex;

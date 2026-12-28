@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { type KeyboardEvent, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { copyText } from "./clipboard.ts";
 import * as commands from "./commands.ts";
 import { withFull, withUpdate } from "./detail.ts";
 import { useFocusOnOpen } from "./focus.ts";
@@ -551,10 +552,9 @@ export function InboxScreen({ held }: { readonly held: InboxHeld }) {
 
 	const copyId = () => {
 		if (detail === undefined) return;
-		void navigator.clipboard
-			?.writeText(detail.id)
-			.then(() => setNotice({ text: "Copied message id" }))
-			.catch(() => undefined);
+		void copyText(detail.id).then((copied) =>
+			setNotice({ text: copied ? "Copied message id" : `Couldn't copy ${detail.id}` }),
+		);
 	};
 
 	/** Selects a message by a key: its row comes into view, and takes the focus from the one that had it. */

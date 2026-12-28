@@ -1,14 +1,18 @@
-// What appears at the mouse once text is selected in a review: Approve, Comment or Reject, then for a comment its box in
-// the same place, so the reader never leaves the passage. In the browser's top layer: no pane clips or shifts it.
+// What appears once text is selected in a review: Approve, Comment, Reject or Copy, then for a comment its box in the same
+// place, so the reader never leaves the passage. At the mouse; for a touch at the foot of the screen, clear of the
+// system's own menu and handles and above its keyboard. In the browser's top layer: no pane clips or shifts it.
 
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import type { NoteKind } from "./review-format.ts";
 import { c } from "./web-shared.ts";
 
-export type Point = { readonly x: number; readonly y: number };
+/** Where the popup goes: at a point of the window, or at its foot. */
+export type Point = { readonly x: number; readonly y: number } | "foot";
 
 const GAP = 10;
 const EDGE = 8;
+/** Above the foot of the screen, where a phone has its own bar. */
+const FOOT = 28;
 
 /** A box at `point`, kept inside the window; `name` places it again when what it holds changes. */
 function AtPoint({ point, name, children }: { point: Point; name: string; children: ReactNode }) {
@@ -19,36 +23,59 @@ function AtPoint({ point, name, children }: { point: Point; name: string; childr
 		element.showPopover();
 		return () => element.hidePopover();
 	}, []);
+	const docked = point === "foot";
+	const { x, y } = docked ? { x: 0, y: 0 } : point;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `name` stands for the box's content, whose size counts
 	useLayoutEffect(() => {
 		const element = ref.current;
 		if (element === null) return;
 		const place = () => {
 			const { width, height } = element.getBoundingClientRect();
-			const left = Math.min(point.x, window.innerWidth - width - EDGE);
-			const below = point.y + GAP;
-			const top = below + height + EDGE <= window.innerHeight ? below : point.y - GAP - height;
+			// What shows of the window: less than all of it with a phone's keyboard up.
+			const seen = window.visualViewport ?? {
+				offsetLeft: 0,
+				offsetTop: 0,
+				width: window.innerWidth,
+				height: window.innerHeight,
+			};
+			const below = y + GAP;
+			const left = docked
+				? seen.offsetLeft + (seen.width - width) / 2
+				: Math.min(x, window.innerWidth - width - EDGE);
+			const top = docked
+				? seen.offsetTop + seen.height - height - FOOT
+				: below + height + EDGE <= window.innerHeight
+					? below
+					: y - GAP - height;
 			element.style.left = `${Math.max(EDGE, left)}px`;
 			element.style.top = `${Math.max(EDGE, top)}px`;
 		};
 		place();
 		window.addEventListener("resize", place);
-		return () => window.removeEventListener("resize", place);
-	}, [point.x, point.y, name]);
+		const seen = docked ? window.visualViewport : null;
+		seen?.addEventListener("resize", place);
+		seen?.addEventListener("scroll", place);
+		return () => {
+			window.removeEventListener("resize", place);
+			seen?.removeEventListener("resize", place);
+			seen?.removeEventListener("scroll", place);
+		};
+	}, [docked, x, y, name]);
 	return (
-		<div ref={ref} popover="manual" className={c("hci-pop")} data-annotate={name}>
+		<div ref={ref} popover="manual" className={c("hci-pop", docked && "hci-pop-docked")} data-annotate={name}>
 			{children}
 		</div>
 	);
 }
 
-/** The three choices, or the comment's box once `draft` is a text. */
+/** The choices, or the comment's box once `draft` is a text. */
 export function AnnotatePopup({
 	point,
 	quote,
 	draft,
 	onDraft,
 	onAdd,
+	onCopy,
 	onClose,
 }: {
 	readonly point: Point;
@@ -56,6 +83,7 @@ export function AnnotatePopup({
 	readonly draft: string | undefined;
 	readonly onDraft: (draft: string) => void;
 	readonly onAdd: (kind: NoteKind, body: string) => void;
+	readonly onCopy: () => void;
 	readonly onClose: () => void;
 }) {
 	const input = useRef<HTMLTextAreaElement | null>(null);
@@ -68,7 +96,7 @@ export function AnnotatePopup({
 	};
 	if (!writing) {
 		// A press must not take the selection away from the text.
-		const choice = (kind: NoteKind, label: string, title: string, act: () => void) => (
+		const choice = (kind: NoteKind | "copy", label: string, title: string, act: () => void) => (
 			<button
 				type="button"
 				className={c(`hci-pop-btn hci-kind-${kind}`)}
@@ -85,6 +113,7 @@ export function AnnotatePopup({
 					{choice("good", "Approve", "Looks good", () => onAdd("good", ""))}
 					{choice("comment", "Comment", "Write a comment on this", () => onDraft(""))}
 					{choice("delete", "Reject", "Remove this", () => onAdd("delete", ""))}
+					{choice("copy", "Copy", "Copy the selected text", onCopy)}
 				</div>
 			</AtPoint>
 		);

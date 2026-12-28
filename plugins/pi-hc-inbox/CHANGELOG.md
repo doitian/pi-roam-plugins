@@ -4,6 +4,8 @@
 
 ### Added
 
+- All of a message can be selected and copied: its title, body, questions, payload, replies and history. The popup over
+  text selected in a review has Copy.
 - hc-inbox-tui's keys for what the page has too: move, scroll, answer, review, forward, Linear, payload, done and
   dismiss; `?` lists them. The inbox takes the keyboard when it is
   opened from the rail. A key that would drop unsent answers, notes or a reply asks first, as Done and Dismiss do.
@@ -31,6 +33,7 @@
 
 ### Fixed
 
+- Text selected by touch can be annotated: Approve, Comment, Reject and Copy come up at the foot of the screen.
 - An own answer under Other and the choices of a question exclude each other: writing one clears the other.
 - Sequence diagrams with a semicolon in a label are drawn instead of showing their source.
 - Selections and marks run through inline code without gaps, and half-selected code or links are quoted whole.

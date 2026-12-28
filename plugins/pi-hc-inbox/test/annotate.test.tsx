@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as context, type JsonValue } from "@earendil-works/p
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
-import { fireEvent } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { InboxKind, InboxView } from "../contract.ts";
 import type { InboxDelta, Message, Snapshot } from "../types.ts";
 import inboxWeb from "../web.tsx";
@@ -234,4 +234,117 @@ it("closes the choices on a scroll, Escape or a press elsewhere", async () => {
 		// Never compare elements: a failure would print the whole page.
 		assert.equal(popup()?.dataset.annotate, undefined, name);
 	}
+});
+
+/** A finger on `element`, down and up; the browser's mouse events of a tap come with `tap`. */
+function touch(element: Element, kind: "pointerdown" | "pointerup" | "pointercancel") {
+	const event = new window.Event(kind, { bubbles: true });
+	Object.assign(event, { pointerType: "touch" });
+	element.dispatchEvent(event);
+}
+/** Selects what shows `words` as a long press and the handles do: no mouse event tells of it. */
+async function selectByTouch(words: string, rest = true) {
+	const element = await page.screen.findByText(
+		(_, node) => ["P", "LI"].includes(node?.tagName ?? "") && node?.textContent === words,
+	);
+	touch(element, "pointerdown");
+	touch(element, "pointercancel");
+	const range = document.createRange();
+	range.selectNodeContents(element);
+	window.getSelection()!.removeAllRanges();
+	window.getSelection()!.addRange(range);
+	document.dispatchEvent(new window.Event("selectionchange"));
+	if (rest) await page.screen.findByRole("toolbar", { name: "Annotate selection" });
+	return element;
+}
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A press on a button of the popup, which a phone lets clear the selection first. */
+async function tap(name: string) {
+	const element = [...popup()!.querySelectorAll("button")].find((each) => each.textContent === name)!;
+	touch(element, "pointerdown");
+	window.getSelection()!.removeAllRanges();
+	document.dispatchEvent(new window.Event("selectionchange"));
+	await wait(500);
+	touch(element, "pointerup");
+	fireEvent.mouseDown(element);
+	fireEvent.click(element);
+}
+
+it("annotates what is selected by touch", async () => {
+	await selectByTouch("ship on Friday", false);
+	assert.ok(popup() === null, "not while a handle may still be dragged");
+	await page.screen.findByRole("toolbar", { name: "Annotate selection" });
+	assert.ok(popup()!.classList.contains("hci-pop-docked"));
+
+	// Scrolling keeps it, and so does the finger that scrolls.
+	touch(document.body, "pointerdown");
+	fireEvent.scroll(window);
+	touch(document.body, "pointercancel");
+	await wait(50);
+	assert.equal(popup()?.dataset.annotate, "menu");
+
+	await tap("Comment");
+	const box = await page.screen.findByRole("textbox", { name: "Comment" });
+	fireEvent.change(box, { target: { value: "Which one?" } });
+	document.dispatchEvent(new window.Event("selectionchange"));
+	await wait(450);
+	assert.equal((page.screen.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value, "Which one?");
+	fireEvent.click(button("Add comment"));
+	await page.screen.findByText("Comment added · 1 in total");
+
+	await selectByTouch("drop the table");
+	await tap("Reject");
+	await page.screen.findByText("Reject added · 2 in total");
+	assert.deepEqual(marked(), { good: [], comment: ["ship on Friday"], delete: ["drop the table"] });
+	assert.deepEqual(page.errors, []);
+});
+
+it("goes with a selection cleared by touch, and shows a note on a tap", async () => {
+	await selectByTouch("drop the table");
+	touch(document.body, "pointerdown");
+	touch(document.body, "pointerup");
+	window.getSelection()!.removeAllRanges();
+	document.dispatchEvent(new window.Event("selectionchange"));
+	await wait(450);
+	assert.equal(popup()?.dataset.annotate, undefined);
+
+	const element = await selectByTouch("drop the table");
+	await tap("Approve");
+	await page.screen.findByText("Approve added · 1 in total");
+	touch(element, "pointerdown");
+	touch(element, "pointerup");
+	fireEvent.mouseDown(element, { button: 0 });
+	fireEvent.mouseUp(element, { button: 0, clientX: 120, clientY: 200 });
+	fireEvent.click(element, { clientX: 120, clientY: 200 });
+	await page.screen.findByText("Approve", { selector: "span" });
+	assert.equal(document.querySelectorAll("[data-annotate=note]").length, 1);
+	touch(document.body, "pointerdown");
+	await wait(20);
+	assert.equal(document.querySelectorAll("[data-annotate=note]").length, 0);
+	assert.deepEqual(page.errors, []);
+});
+
+it("copies the selected text as it shows, also where the page has no clipboard", async () => {
+	const copied: string[] = [];
+	const clipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+	clipboard({ writeText: async (words: string) => void copied.push(words) });
+	await select("Keep the old path.");
+	fireEvent.click(button("Copy"));
+	await page.screen.findByText("Copied");
+	assert.deepEqual(copied, ["Keep the old path."]);
+	assert.equal(String(window.getSelection()), "Keep the old path.", "still selected");
+	assert.deepEqual(marked(), { good: [], comment: [], delete: [] });
+
+	// Over plain HTTP.
+	clipboard(undefined);
+	document.execCommand = (command) => {
+		const field = document.activeElement as HTMLTextAreaElement;
+		copied.push(`${command}: ${field.value.slice(field.selectionStart, field.selectionEnd)}`);
+		return true;
+	};
+	await selectByTouch("drop the table");
+	await tap("Copy");
+	await waitFor(() => assert.equal(copied[1], "copy: drop the table"));
+	assert.equal(document.querySelectorAll("body > textarea").length, 0);
+	assert.deepEqual(page.errors, []);
 });
