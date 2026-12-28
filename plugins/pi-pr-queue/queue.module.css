@@ -456,6 +456,11 @@ button.toggle {
 	white-space: nowrap;
 }
 @container (max-width: 570px) {
+	/* One lane per screen. The percentage is of the board, so the page's padding is already left out. */
+	.board {
+		grid-auto-columns: 100%;
+		scroll-snap-type: inline mandatory;
+	}
 	.toolbar {
 		grid-template-columns: minmax(0, 1fr);
 		gap: 7px;
