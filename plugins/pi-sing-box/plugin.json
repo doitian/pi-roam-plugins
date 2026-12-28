@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "ian.singbox",
+	"version": "0.1.0",
+	"title": "sing-box",
+	"description": "Install, run and stop a sing-box proxy on this Pi, import its TOML config and switch servers."
+}

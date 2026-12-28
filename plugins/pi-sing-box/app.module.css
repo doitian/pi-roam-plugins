@@ -1,0 +1,95 @@
+.page {
+	block-size: 100%;
+	overflow: auto;
+}
+
+.column {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large);
+	max-inline-size: var(--semantic-dimension-size-max-width-content-small);
+	margin-inline: auto;
+	padding-block: var(--semantic-dimension-space-padding-x-large)
+		calc(
+			var(--semantic-dimension-space-padding-x-large) +
+			var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+		);
+}
+
+.head,
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.about {
+	flex: 1 1 14rem;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+
+.status {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+}
+
+.dot {
+	inline-size: 0.5rem;
+	block-size: 0.5rem;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-text-secondary);
+}
+
+.dot[data-run="starting"] {
+	background: var(--semantic-color-text-warning);
+}
+
+.dot[data-run="running"] {
+	background: var(--semantic-color-text-positive);
+}
+
+.section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block-start: var(--semantic-dimension-space-gap-large);
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+}
+
+.muted {
+	color: var(--semantic-color-text-secondary);
+}
+
+.selectable {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.servers {
+	display: flex;
+	flex-direction: column;
+}
+
+.server {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-block-size: var(--semantic-dimension-size-large);
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	overflow-wrap: anywhere;
+}
+
+.server > span:last-child {
+	min-inline-size: 0;
+}
+
+.server small {
+	display: block;
+	font-size: inherit;
+	color: var(--semantic-color-text-secondary);
+}
