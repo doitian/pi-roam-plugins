@@ -57,6 +57,9 @@ function presence(here: StandInValue<{ person: PersonId; name: string }[]>, stan
 	};
 }
 
+/** The saved frames, and how many of the last ones loop. */
+type Film = { saved: string[]; loop: number };
+
 /** A board with its pixels, clock status and who is here, standing in for the server. */
 function boardStandIns(
 	pixels: StandInValue<string>,
@@ -64,11 +67,34 @@ function boardStandIns(
 	here: StandInValue<{ person: PersonId; name: string }[]>,
 	presenceStand: PresenceStand = {},
 	letIn = true,
+	film: StandInValue<Film> = standInValue<Film>({ saved: [], loop: 0 }),
 ): StandIn[] {
 	return [
 		standIn(Board, ({ self }) => ({
 			pixels: () => pixels.watch(self),
 			status: () => status.watch(self),
+			saved: () => self.derive([film.watch(self)], ([{ saved }]) => saved.length),
+			loop: () => self.derive([film.watch(self)], ([{ loop }]) => loop),
+			reel: () => self.derive([film.watch(self)], ([{ saved, loop }]) => (loop < 2 ? [] : saved.slice(-loop))),
+			film: () =>
+				self.derive([film.watch(self)], ([{ saved }]) =>
+					saved.map((picture, i) => ({ frame: `f${i}`, pixels: picture })),
+				),
+			editFrame: async ({ frame, ...patch }) => {
+				film.set({
+					...film.value,
+					saved: film.value.saved.map((picture, i) => (`f${i}` === frame ? paint(picture, patch) : picture)),
+				});
+				return null;
+			},
+			saveFrame: async () => {
+				film.set({ ...film.value, saved: [...film.value.saved, pixels.value] });
+				return null;
+			},
+			setLoop: async ({ frames }) => {
+				film.set({ ...film.value, loop: frames });
+				return null;
+			},
 			paint: async (patch) => {
 				pixels.set(paint(pixels.value, patch));
 				return null;
@@ -244,6 +270,113 @@ it("shows the others' pointers on the board, live, without rendering the board a
 		await waitFor(() => assert.deepEqual(sent, [WIDTH]));
 		// Its own pointer moving never rebuilds the board either.
 		assert.deepEqual(page.rendered("Matrix"), []);
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});
+
+it("saves frames and plays the last ones, resting on the board while someone points at it", async () => {
+	const pi = ids.workspace("pi"),
+		board = ids.thing("dotjam", Board);
+	const RED = "7".repeat(BLANK.length),
+		GREEN = "c".repeat(BLANK.length);
+	const pixels = standInValue(RED);
+	const film = standInValue<Film>({ saved: [], loop: 0 });
+	const page = await pageStandIns(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Global",
+				things: [{ thing: board, kind: Board.name, name: "DotJam", ticks: ["read", "draw"] }],
+			},
+			serve: boardStandIns(pixels, standInValue("Synced"), standInValue([]), {}, true, film),
+			builtIns: ["things", "home", "transcript", "mentions", "preferences"],
+			facets: [{ name: "dotjam", facet: web }],
+			address: `/?app=${DotJamApp}`,
+		},
+		context,
+	);
+	try {
+		page.render(<Page />);
+		const save = await page.screen.findByRole("button", { name: "Save frame" });
+		await page.user.click(save);
+		await page.screen.findByText("1 saved");
+		pixels.set(GREEN);
+		await page.user.click(save);
+		await page.screen.findByText("2 saved");
+		assert.deepEqual(film.value.saved, [RED, GREEN]);
+		// The board itself moves on: a loop shows the saved frames only.
+		pixels.set(BLANK);
+		const surface = page.screen.getByRole("button", { name: /52 by 16/ });
+		const ink = () => surface.querySelector("path")?.getAttribute("fill");
+		await waitFor(() => assert.equal(ink(), "#242336"));
+		const select = page.screen.getByRole("combobox", { name: "Loop" });
+		await page.user.selectOptions(select, "2");
+		assert.equal(film.value.loop, 2);
+		for (const color of ["#ff4855", "#30c46a", "#ff4855"]) await waitFor(() => assert.equal(ink(), color));
+		surface.getBoundingClientRect = () => new DOMRect(0, 0, 520, 160);
+		await page.user.pointer({ target: surface, coords: { x: 5, y: 15 } });
+		await waitFor(() => assert.equal(ink(), "#242336"));
+		// Edit the first frame: it rests on the surface and takes the paint; the board and the other frame don't.
+		await page.user.click(page.screen.getByRole("button", { name: "Frame 1" }));
+		await page.screen.findByText("Editing frame 1");
+		await waitFor(() => assert.equal(ink(), "#ff4855"));
+		assert.ok(page.screen.queryByRole("button", { name: "Save frame" }) === null);
+		surface.focus();
+		await page.user.keyboard("{ArrowRight} ");
+		await waitFor(() => assert.equal(film.value.saved[0], paint(RED, { cells: [1], color: 9 })));
+		assert.equal(film.value.saved[1], GREEN);
+		assert.equal(pixels.value, BLANK);
+		await page.user.click(page.screen.getByRole("button", { name: "Back to the board" }));
+		surface.focus();
+		await page.user.keyboard(" ");
+		await waitFor(() => assert.equal(pixels.value, paint(BLANK, { cells: [0], color: 9 })));
+		await page.user.selectOptions(select, "0");
+		assert.equal(film.value.loop, 0);
+		// A viewer isn't shown the frames.
+		page.behavior.setTicks(board, ["read"]);
+		await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "Frame 1" }) === null));
+		// But saves what they see: the loop as a GIF, the board as a JPG. jsdom has neither blob addresses nor a canvas.
+		film.set({ ...film.value, loop: 2 });
+		const blobs: Blob[] = [];
+		const names: string[] = [];
+		const made = URL.createObjectURL;
+		URL.createObjectURL = (blob) => `blob:${blobs.push(blob as Blob)}`;
+		const { prototype: anchor } = window.HTMLAnchorElement;
+		const { prototype: canvas } = window.HTMLCanvasElement;
+		anchor.click = function () {
+			names.push(this.download);
+		};
+		let cells = 0;
+		canvas.getContext = (() => ({ fillRect: () => cells++ })) as never;
+		canvas.toBlob = (done, type) => done(new Blob(["jpg"], { type: type ?? "" }));
+		// The export's late clean-up doesn't keep the test running.
+		const wait = globalThis.setTimeout;
+		globalThis.setTimeout = ((run: () => void, ms?: number) => {
+			const timer = wait(run, ms);
+			return ms === 60_000 ? timer.unref() : timer;
+		}) as typeof setTimeout;
+		try {
+			await page.screen.findByTitle("The looping frames, as an animation");
+			await page.user.click(page.screen.getByRole("button", { name: "Export GIF" }));
+			await waitFor(() => assert.equal(names.length, 1));
+			const jpg = page.screen.getByRole("button", { name: "Export JPG" });
+			await page.user.click(jpg);
+			await waitFor(() => assert.equal(names.length, 2));
+		} finally {
+			URL.createObjectURL = made;
+			globalThis.setTimeout = wait;
+		}
+		assert.match(names[0]!, /^dotjam-.*\.gif$/);
+		assert.match(names[1]!, /^dotjam-.*\.jpg$/);
+		assert.deepEqual(
+			blobs.map(({ type }) => type),
+			["image/gif", "image/jpeg"],
+		);
+		assert.ok(Buffer.from(await blobs[0]!.arrayBuffer()).includes("NETSCAPE"));
+		assert.equal(cells, BLANK.length);
 		assert.deepEqual(page.errors, []);
 	} finally {
 		await page.close(context);

@@ -36,6 +36,11 @@ export function paint(pixels: string, { cells, color }: Patch): string {
 	return next.join("");
 }
 
+/** The most frames a loop plays. */
+export const FRAMES_MAX = 24;
+/** How long a loop shows each frame, in milliseconds, on the page and on the clock. */
+export const FRAME_MS = 180;
+
 // Fill gaps between pointer events, including fast diagonal strokes.
 export function line(from: number, to: number) {
 	const x = from % WIDTH,

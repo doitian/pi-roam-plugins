@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -12,11 +15,13 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { callerKey } from "@earendil-works/pi-roam/v1/server";
 import { ids, kindServer, refused, within } from "@earendil-works/pi-roam/v1/testing";
-import { FIRST_LIGHT } from "../board.ts";
+import { FIRST_LIGHT, paint } from "../board.ts";
 import { Board, BoardPresence, type Cursor, TheBoard } from "../contract.ts";
+import { Frames } from "../frames.ts";
 import { dotjam } from "../plugin.ts";
 import { server } from "../server.ts";
 import { Mirror } from "../sync.ts";
+import "./frames-folder.ts";
 
 it("merges two painters, mirrors their work, and denies writes to spectators", async () => {
 	const sent: string[] = [];
@@ -88,6 +93,80 @@ it("gives a session's agent draw on a board but keeps clear people-only", async 
 		});
 	} finally {
 		await k.close();
+	}
+});
+
+it("saves frames in a folder, loops the last ones on the clock, and keeps both across a restart", async () => {
+	const folder = await mkdtemp(join(tmpdir(), "dotjam-server-"));
+	const sent: { frames: string[]; loop: boolean }[] = [];
+	const k = await kindServer(
+		{
+			name: dotjam.name,
+			root: fileURLToPath(new URL("../", import.meta.url)),
+			server: server(
+				() =>
+					new Mirror(async (frames, _signal, loop = false) => {
+						sent.push({ frames: frames.map(({ pixels }) => pixels), loop });
+					}),
+				() => new Frames(folder),
+			),
+		},
+		Board,
+		context,
+	);
+	try {
+		const board = await k.thingIn(k.pi);
+		const a = await k.person("A"),
+			v = await k.person("V");
+		await k.role(k.pi, board, { kind: "person", person: a.person }, "participant");
+		await k.role(k.pi, board, { kind: "person", person: v.person }, "viewer");
+		const one = paint(FIRST_LIGHT, { cells: [0], color: 7 }),
+			two = paint(one, { cells: [1], color: 8 });
+		await k.holding(a, k.pi, board, async (ref, ctx) => {
+			await ref.saveFrame!(ctx);
+			await ref.paint!({ cells: [0], color: 7 }, ctx);
+			await ref.saveFrame!(ctx);
+			await ref.paint!({ cells: [1], color: 8 }, ctx);
+			await ref.saveFrame!(ctx);
+			// Painting alone saves nothing.
+			await ref.paint!({ cells: [2], color: 9 }, ctx);
+			await until(ref.saved!, (n) => n === 3, within("three saved", ctx));
+			assert.equal((await readdir(folder)).length, 3);
+			await ref.setLoop!({ frames: 2 }, ctx);
+			await until(ref.reel!, (reel) => reel.length === 2, within("the reel", ctx));
+			assert.deepEqual(ref.reel!.value, [one, two]);
+			await until(ref.status!, (s) => s === "Synced" && sent.at(-1)?.loop === true, within("the loop sent", ctx));
+			assert.deepEqual(sent.at(-1), { frames: [one, two], loop: true });
+		});
+		// Two people edit one saved frame at once: both edits hold, on the clock too, and the board stays as it is.
+		const edited = [10, 11].reduce((picture, cell) => paint(picture, { cells: [cell], color: 5 }), one);
+		await k.holding(a, k.pi, board, async (ref, ctx) => {
+			const still = ref.pixels!.value;
+			const { frame } = ref.film!.value.find(({ pixels }) => pixels === one)!;
+			await Promise.all([10, 11].map((cell) => ref.editFrame!({ frame, cells: [cell], color: 5 }, ctx)));
+			await until(ref.reel!, (reel) => reel[0] === edited, within("the edited frame", ctx));
+			await until(ref.status!, () => sent.at(-1)?.frames[0] === edited, within("the edited loop sent", ctx));
+			assert.equal(ref.pixels!.value, still);
+			for (const outside of ["../secret", "nothing"])
+				await refused(ref.editFrame!({ frame: outside, cells: [0], color: 5 }, ctx), "invalid", "frameGone");
+		});
+		await k.reload();
+		await k.holding(v, k.pi, board, async (ref, ctx) => {
+			assert.equal(ref.film, undefined);
+			assert.equal(ref.editFrame, undefined);
+			assert.equal(ref.saveFrame, undefined);
+			assert.equal(ref.setLoop, undefined);
+			await until(ref.reel!, (reel) => reel.length === 2, within("the reel again", ctx));
+			assert.equal(ref.loop!.value, 2);
+		});
+		await k.holding(a, k.pi, board, async (ref, ctx) => {
+			await ref.setLoop!({ frames: 0 }, ctx);
+			await until(ref.status!, (s) => s === "Synced" && sent.at(-1)?.loop === false, within("the still", ctx));
+			assert.deepEqual(sent.at(-1)?.frames, [paint(two, { cells: [2], color: 9 })]);
+		});
+	} finally {
+		await k.close();
+		await rm(folder, { recursive: true, force: true });
 	}
 });
 

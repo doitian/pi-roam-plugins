@@ -9,6 +9,8 @@ import {
 	deny,
 	event,
 	type FacetHost,
+	int,
+	invalid,
 	method,
 	obj,
 	type PersonId,
@@ -18,7 +20,18 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, Gives, OneThing, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { BLANK, FIRST_LIGHT, paint } from "./board.ts";
-import { Board, BoardId, BoardPresence, Cursor, methods, PresentPerson, state, TheBoard } from "./contract.ts";
+import {
+	Board,
+	BoardId,
+	BoardPresence,
+	Cursor,
+	messages,
+	methods,
+	PresentPerson,
+	state,
+	TheBoard,
+} from "./contract.ts";
+import { Frames, type Saved } from "./frames.ts";
 import { dotjam } from "./plugin.ts";
 import { Mirror } from "./sync.ts";
 
@@ -29,29 +42,71 @@ const drawing = dotjam.document("drawing", {
 	initial: () => ({ pixels: FIRST_LIGHT }),
 	checkpointWhen: () => true,
 });
-const Studio = dotjam.local("studio", { version: 1, params: {}, members: { ...state, ...methods } });
+/** How many of the last saved frames loop. Apart from `drawing`, whose stored shape stays as it was. */
+const looping = dotjam.document("looping", {
+	version: 1,
+	persist: true,
+	schema: obj({ frames: int() }),
+	initial: () => ({ frames: 0 }),
+	checkpointWhen: () => true,
+});
+const Studio = dotjam.local("studio", { version: 3, params: {}, members: { ...state, ...methods } });
 
-export function server(makeMirror = () => new Mirror()) {
+export function server(makeMirror = () => new Mirror(), makeFrames = () => new Frames()) {
 	return defineFacet((host) => {
 		host.serve(Studio, (_params, self) => {
 			const stored = self.document(drawing);
 			const pixels = self.derive([stored], ([board]) => board.pixels);
+			// The saved frames, as last read from their folder.
+			const frames = makeFrames();
+			const loop = self.document(looping);
+			const saved = self.writable<Saved>({ count: 0, frames: [] });
+			const refresh = async () => saved.set(await frames.read());
+			self.onLive(refresh);
+			const reel = self.derive([saved, loop], ([all, last]) =>
+				last.frames < 2 ? [] : all.frames.slice(-last.frames).map(({ pixels }) => pixels),
+			);
 			const status = self.writable("Connecting");
 			const mirror = makeMirror();
 			// One non-overlapping Chord routine per Pi, not one per connected painter.
-			self.on(pixels, (_call, ctx) =>
-				mirror.follow(
-					() => stored.value.pixels,
-					(s) => status.set(s),
-					ctx.abortSignal,
-				),
+			self.on(
+				self.derive([pixels, reel], ([still, played]) => [still, ...played]),
+				(_call, ctx) =>
+					mirror.follow(
+						() => stored.value.pixels,
+						(s) => status.set(s),
+						ctx.abortSignal,
+						() => reel.value,
+					),
 			);
 			return {
 				pixels,
 				status: self.derive([status], ([s]) => s),
+				saved: self.derive([saved], ([{ count }]) => count),
+				loop: self.derive([loop], ([last]) => last.frames),
+				reel,
+				film: self.derive([saved], ([all]) => [...all.frames]),
 				paint: async (patch, ctx) => {
 					await stored.change((draft) => {
 						draft.pixels = paint(draft.pixels, patch);
+					}, ctx);
+					return null;
+				},
+				saveFrame: async () => {
+					saved.set(await frames.save(stored.value.pixels));
+					return null;
+				},
+				editFrame: async ({ frame, ...patch }) => {
+					const after = await frames.edit(frame, (old) => paint(old, patch));
+					if (after === undefined)
+						throw invalid("args", "dotjam: no such saved frame", { message: messages.message("frameGone") });
+					saved.set(after);
+					return null;
+				},
+				setLoop: async ({ frames: last }, ctx) => {
+					await refresh();
+					await loop.change((draft) => {
+						draft.frames = last < 2 ? 0 : last;
 					}, ctx);
 					return null;
 				},
@@ -65,12 +120,21 @@ export function server(makeMirror = () => new Mirror()) {
 		});
 		contribute(host, dotjam.id("clock"), (self) => void self.get(Studio, {}));
 		thingServer(host, Board, {
+			// Each version only added members, so a page still on an older one goes on.
+			accepts: { 1: {}, 2: {} },
 			implement: ({ self }) => {
 				const studio = self.get(Studio, {});
 				return {
 					pixels: () => studio.pixels,
 					status: () => studio.status,
+					saved: () => studio.saved,
+					loop: () => studio.loop,
+					reel: () => studio.reel,
+					film: () => studio.film,
 					paint: (args, ctx) => studio.paint(args, ctx),
+					saveFrame: (ctx) => studio.saveFrame(ctx),
+					setLoop: (args, ctx) => studio.setLoop(args, ctx),
+					editFrame: (args, ctx) => studio.editFrame(args, ctx),
 					clear: (ctx) => studio.clear(ctx),
 				};
 			},

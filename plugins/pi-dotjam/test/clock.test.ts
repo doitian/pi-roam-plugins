@@ -1,8 +1,73 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
-import { BLANK, COLORS, FIRST_LIGHT, line, SIZE } from "../board.ts";
+import { BLANK, COLORS, FIRST_LIGHT, line, paint, SIZE } from "../board.ts";
 import { type Frame, gif, publish } from "../clock.ts";
+import { Frames } from "../frames.ts";
+import { encodeGif } from "../gif.ts";
 import { compress, Mirror } from "../sync.ts";
+
+it("sends a loop once as a GIF that repeats, retries it, and sends the still once it stops", async () => {
+	assert.equal(gif([{ pixels: BLANK, ticks: 3 }], true).includes("NETSCAPE"), true);
+	const sent: { frames: Frame[]; loop: boolean }[] = [];
+	let reel = [BLANK, FIRST_LIGHT];
+	let offline = true;
+	const mirror = new Mirror(async (frames, _signal, loop = false) => {
+		if (offline) {
+			offline = false;
+			throw Error("offline");
+		}
+		sent.push({ frames, loop });
+	});
+	const follow = () =>
+		mirror.follow(
+			() => BLANK,
+			() => {},
+			undefined,
+			() => reel,
+		);
+	await follow();
+	await follow();
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0]?.loop, true);
+	assert.deepEqual(
+		sent[0]?.frames.map((f) => f.pixels),
+		reel,
+	);
+	reel = [];
+	await follow();
+	assert.equal(sent.length, 2);
+	assert.equal(sent[1]?.loop, false);
+	assert.equal(sent[1]?.frames[0]?.pixels, BLANK);
+});
+it("exports a larger GIF of the same colors, looping only when asked", () => {
+	const frames = [BLANK, FIRST_LIGHT].map((pixels) => ({ pixels, delay: 180 }));
+	const large = Buffer.from(encodeGif(frames, { loop: true, scale: 20 }));
+	assert.equal(large.readUInt16LE(6), 1040);
+	assert.equal(large.readUInt16LE(8), 320);
+	assert.equal(large.includes("NETSCAPE"), true);
+	assert.equal(Buffer.from(encodeGif(frames.slice(1), { loop: false, scale: 20 })).includes("NETSCAPE"), false);
+});
+it("reads frames back in the order saved, and leaves out files that hold no picture", async () => {
+	const folder = await mkdtemp(join(tmpdir(), "dotjam-clock-"));
+	try {
+		const frames = new Frames(join(folder, "made"));
+		assert.deepEqual(await frames.read(), { count: 0, frames: [] });
+		const pictures = Array.from({ length: 26 }, (_, i) => paint(BLANK, { cells: [i], color: 7 }));
+		for (const picture of pictures) await frames.save(picture);
+		await writeFile(join(folder, "made", "zz.txt"), "not a picture");
+		const all = await frames.read();
+		assert.equal(all.count, 26);
+		assert.deepEqual(
+			all.frames.map(({ pixels }) => pixels),
+			pictures.slice(-24),
+		);
+	} finally {
+		await rm(folder, { recursive: true, force: true });
+	}
+});
 
 it("covers every crossed column and stores only palette indices", () => {
 	assert.deepEqual(line(52, 56), [52, 53, 54, 55, 56]);

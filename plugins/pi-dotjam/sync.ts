@@ -1,5 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { FRAME_MS } from "./board.ts";
 import { type Frame, TICK, upload } from "./clock.ts";
+
+/** How long a loop waits for more frames before it is sent whole. */
+const GATHER = 250;
 
 // Each sample represents one GIF delay. Never catch up by replaying an old backlog.
 export function compress(samples: string[]): Frame[] {
@@ -20,7 +24,14 @@ export class Mirror {
 	constructor(send = upload) {
 		this.send = send;
 	}
-	async follow(read: () => string, status: (s: string) => void, signal?: AbortSignal) {
+	/** Sends the board, or while `reel` has frames to loop, those. */
+	async follow(
+		read: () => string,
+		status: (s: string) => void,
+		signal?: AbortSignal,
+		reel: () => readonly string[] = () => [],
+	): Promise<void> {
+		if (reel().length > 1) return this.loop(read, status, signal, reel);
 		if (read() === this.settled) return;
 		status("Sending");
 		let samples = [read()];
@@ -35,6 +46,7 @@ export class Mirror {
 			let backoff = 1000;
 			while (!signal?.aborted) {
 				await sleep(wait, undefined, { signal });
+				if (reel().length > 1) return await this.loop(read, status, signal, reel);
 				if (samples.at(-1) !== read()) sample();
 				const batch = compress(samples);
 				samples = [];
@@ -68,6 +80,46 @@ export class Mirror {
 			}
 		} finally {
 			clearInterval(timer);
+		}
+	}
+
+	/** The clock repeats a loop by itself: one upload, and another only when its frames change. */
+	private async loop(
+		read: () => string,
+		status: (s: string) => void,
+		signal: AbortSignal | undefined,
+		reel: () => readonly string[],
+	): Promise<void> {
+		let wait = GATHER;
+		let backoff = 1000;
+		while (!signal?.aborted) {
+			const frames = reel();
+			if (frames.length < 2) return this.follow(read, status, signal, reel);
+			// No still is this long, so the still after a loop is always sent.
+			const key = frames.join();
+			if (key === this.settled) {
+				status("Synced");
+				return;
+			}
+			status("Sending");
+			await sleep(wait, undefined, { signal });
+			wait = GATHER;
+			// Still changing: wait for the rest.
+			if (reel().join() !== key) continue;
+			try {
+				await this.send(
+					frames.map((pixels) => ({ pixels, ticks: FRAME_MS / TICK })),
+					signal,
+					true,
+				);
+				this.settled = key;
+			} catch {
+				if (signal?.aborted) return;
+				status("Offline · retrying");
+				await sleep(backoff, undefined, { signal });
+				backoff = Math.min(backoff * 2, 30000);
+				wait = 0;
+			}
 		}
 	}
 }

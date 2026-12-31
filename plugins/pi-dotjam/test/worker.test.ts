@@ -13,6 +13,7 @@ import { Board } from "../contract.ts";
 import { dotjam } from "../plugin.ts";
 import { server } from "../server.ts";
 import { Mirror } from "../sync.ts";
+import "./frames-folder.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const S1 = ids.session("s1");
@@ -65,13 +66,13 @@ async function run(name: string, args: object) {
 	return tool.execute(args as never, {} as never, withChordHost(worker.host, context));
 }
 
-it("declares view and paint for agents", async () => {
+it("declares its tools for agents", async () => {
 	const contributed = (await worker.contributions(KindTools)).flatMap(({ value }) => value);
 	const entry = contributed.find(({ kind }) => kind === Board.name);
 	assert.ok(entry !== undefined);
 	assert.deepEqual(
 		entry.tools({} as SessionObjects).map(({ name }) => name),
-		["view", "paint"],
+		["view", "paint", "save-frame", "loop", "frames", "edit-frame"],
 	);
 	assert.match(entry.description, /DotJam/);
 });
@@ -87,6 +88,30 @@ it("views and paints the board as the session's agent", async () => {
 	const expected = [...seen.pixels];
 	for (const cell of [0, 1, 52]) expected[cell] = "7";
 	assert.equal((after.structuredOutput as { pixels: string }).pixels, expected.join(""));
+});
+
+it("builds an animation from saved frames", async () => {
+	const board = await boardInWorkspace();
+	await run("paint", { board, cells: [0], color: 7 });
+	await run("save-frame", { board });
+	await run("paint", { board, cells: [0], color: 12 });
+	await run("save-frame", { board });
+	await run("loop", { board, frames: 2 });
+	const seen = (await run("view", { board, reel: true })).structuredOutput as { loop: number; reel: string[] };
+	assert.equal(seen.loop, 2);
+	assert.deepEqual(
+		seen.reel.map((frame) => frame[0]),
+		["7", "c"],
+	);
+	const { frames } = (await run("frames", { board })).structuredOutput as {
+		frames: { frame: string; pixels: string }[];
+	};
+	await run("edit-frame", { board, frame: frames.at(-1)!.frame, cells: [0], color: 9 });
+	const after = (await run("view", { board, reel: true })).structuredOutput as { pixels: string; reel: string[] };
+	assert.equal(after.reel[1]?.[0], "9");
+	assert.equal(after.pixels[0], "c");
+	await run("loop", { board, frames: 0 });
+	assert.equal(((await run("view", { board })).structuredOutput as { loop: number }).loop, 0);
 });
 
 it("still views as a viewer and refuses paint", async () => {

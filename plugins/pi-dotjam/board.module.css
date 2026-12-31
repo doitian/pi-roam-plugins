@@ -166,6 +166,57 @@
 .control {
 	cursor: pointer;
 }
+.loop {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 700;
+}
+.bar.export {
+	grid-column: 1 / -1;
+	justify-content: start;
+}
+.control[hidden] {
+	display: none;
+}
+/* The saved frames, small: pick one to edit it. */
+.film {
+	grid-column: 1 / -1;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+	gap: 10px;
+	min-inline-size: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.film legend {
+	padding: 0 0 8px;
+	font-weight: 700;
+}
+.film button {
+	cursor: pointer;
+	display: grid;
+	gap: 2px;
+	padding: 4px;
+	background: #fffaf0;
+	border: 2px solid #232137;
+	border-radius: 8px;
+	color: inherit;
+	font:
+		600 11px / 1.4 system-ui,
+		sans-serif;
+}
+.film button[aria-pressed="true"] {
+	background: #ffcf54;
+	outline: 2px solid #232137;
+}
+.film svg {
+	display: block;
+	width: 100%;
+	aspect-ratio: 52 / 16;
+	background: #10101b;
+}
 a.control {
 	display: inline-flex;
 	align-items: center;
@@ -192,7 +243,8 @@ a.control {
 .control:hover {
 	background: #ffad97;
 }
-.studio button:focus-visible {
+.studio button:focus-visible,
+.studio select:focus-visible {
 	outline: 3px solid #384af0;
 	outline-offset: 4px;
 }

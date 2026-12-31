@@ -18,7 +18,7 @@ import c from "./board.module.css";
 import { Board, DotJamApp, messages, TheBoard } from "./contract.ts";
 import { Studio } from "./studio.tsx";
 
-const READ = ["pixels", "status"] as const;
+const READ = ["pixels", "status", "saved", "loop", "reel"] as const;
 const BOARD = ["board"] as const;
 const PLACE = ["workspace"] as const;
 
